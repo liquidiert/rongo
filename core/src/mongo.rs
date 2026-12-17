@@ -334,8 +334,21 @@ impl Mongo {
         Ok(docs)
     }
 
+    /// A random sample, or the first `size` documents where the server does
+    /// not implement `$sample` (some MongoDB-compatible services).
     pub async fn sample(&self, ns: &Namespace, size: i64) -> Result<Vec<Document>> {
-        self.aggregate(ns, vec![doc! { "$sample": { "size": size } }], None).await
+        let random = self
+            .coll(ns)
+            .aggregate(vec![doc! { "$sample": { "size": size } }])
+            .allow_disk_use(true)
+            .await;
+        match random {
+            Ok(cursor) => Ok(cursor.try_collect().await?),
+            Err(e) if matches!(*e.kind, mongodb::error::ErrorKind::Command(_)) => {
+                Ok(self.coll(ns).find(doc! {}).limit(size).await?.try_collect().await?)
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub async fn indexes(&self, ns: &Namespace) -> Result<Vec<IndexInfo>> {

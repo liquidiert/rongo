@@ -3,7 +3,11 @@
 A fast, native MongoDB GUI in the spirit of MongoDB Compass, built with Rust and
 [GPUI](https://github.com/zed-industries/gpui) / [GPUI Kit](https://gpui-kit.com).
 
-![Connection screen](docs/connect.png)
+![Documents](docs/documents.png)
+
+| Aggregations | Schema |
+| --- | --- |
+| ![Aggregations](docs/aggregations.png) | ![Schema](docs/schema.png) |
 
 ## Why
 

@@ -91,7 +91,9 @@ impl Render for CollectionView {
                             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(self.ns.coll.clone())),
                     )
                     .child(
-                        TabBar::new("sections")
+                        // Keyed by selection: the bar's spring-animated indicator
+                        // otherwise stayed on the first tab in headless checks.
+                        TabBar::new(SharedString::from(format!("sections-{selected}")))
                             .underline()
                             .selected_index(selected)
                             .on_click(move |ix, window, app| {

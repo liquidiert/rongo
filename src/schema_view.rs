@@ -80,6 +80,7 @@ impl Render for SchemaView {
             .enumerate()
             .map(|(ix, f)| {
                 let name = f.path.rsplit(['.']).next().unwrap_or(&f.path).to_string();
+                let show_path = f.depth > 0 && name != f.path;
                 let shares = f.type_shares();
                 let segments: Vec<(f64, Hsla)> = shares.iter().map(|(n, s)| (*s, ui::type_color(n, cx))).collect();
                 h_flex()
@@ -97,7 +98,7 @@ impl Render for SchemaView {
                             .flex_shrink_0()
                             .pl(px(f.depth as f32 * 16.0))
                             .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-                            .when(f.depth > 0, |d| d.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(f.path.clone())))
+                            .when(show_path, |d| d.child(div().text_xs().text_color(theme.muted_foreground).truncate().child(f.path.clone())))
                             .child(ui::muted(format!("in {:.0}% of documents", f.presence() * 100.0), cx)),
                     )
                     .child(
