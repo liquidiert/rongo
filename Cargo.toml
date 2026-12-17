@@ -1,0 +1,26 @@
+[package]
+name = "rongo"
+version = "0.1.0"
+edition = "2024"
+description = "A fast, native MongoDB GUI in the spirit of Compass, built with Rust and GPUI"
+license = "MIT"
+default-run = "rongo"
+
+[workspace]
+members = ["core"]
+
+[dependencies]
+anyhow = "1.0.105"
+bson = "2.15"
+gpui-kit = "1"
+rongo-core = { path = "core" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[features]
+# Lets a person or agent drive the debug app over stdin and take screenshots
+# (GPUI_KIT_DRIVER=stdin). Has no effect in release builds.
+driver = ["gpui-kit/driver"]

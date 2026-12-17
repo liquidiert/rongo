@@ -1,0 +1,6 @@
+//! Server access and data handling for Rongo, independent of the UI.
+
+pub mod connections;
+pub mod mongo;
+pub mod schema;
+pub mod shell;

@@ -1,0 +1,90 @@
+# Rongo
+
+A fast, native MongoDB GUI in the spirit of MongoDB Compass, built with Rust and
+[GPUI](https://github.com/zed-industries/gpui) / [GPUI Kit](https://gpui-kit.com).
+
+![Connection screen](docs/connect.png)
+
+## Why
+
+Compass 1.49.2 and later ship Node.js driver 7, which refuses servers below
+wire version 9 (MongoDB 4.4):
+
+> Server reports maximum wire version 8, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)
+
+That locks out MongoDB 4.2 and 4.2-compatible managed services such as
+**Open Telekom Cloud DDS**. Rongo uses the Rust driver **3.8.x**, the last
+release that accepts wire version 8, and is pinned there on purpose
+(`core/Cargo.toml`). It connects to 4.2 and everything newer, with no patching.
+
+## Features
+
+- **Connections**: connection string form, saved connections (passwords are
+  stripped before saving unless you opt in), double-click to reconnect.
+- **Browse**: database / collection tree with search, sizes, views and
+  time-series marked; create and drop databases and collections.
+- **Documents**: filter / project / sort in shell syntax
+  (`{ age: { $gt: 30 }, _id: ObjectId("…") }`), paging, insert one or many,
+  edit in place, clone, copy, delete with confirmation.
+- **Aggregations**: stage builder with per-stage previews, enable / reorder /
+  remove stages, quick-add templates, a text mode for the whole pipeline,
+  copy pipeline, run (capped at 1000 results; `$out` / `$merge` are never
+  previewed).
+- **Schema**: samples documents and shows every field path with presence,
+  type distribution and example values.
+- **Indexes**: keys, properties (unique, sparse, TTL, partial, hidden) and
+  usage counts; create with options, drop with confirmation.
+
+Shell syntax accepts what mongosh does: unquoted keys, single quotes,
+comments, trailing commas, regex literals, `ObjectId`, `ISODate`, `NumberLong`,
+`NumberDecimal`, `UUID`, `BinData`, `Timestamp`, `MinKey`/`MaxKey`, and
+Extended JSON (`{"$oid": …}`). Documents print back in the same syntax, so
+editing keeps every BSON type intact.
+
+## Build
+
+Requires a current stable Rust toolchain.
+
+```sh
+cargo run --release
+```
+
+- **macOS**: Xcode command line tools.
+- **Windows**: MSVC build tools.
+- **Linux** (works, not a release target): `libxkbcommon-dev libwayland-dev
+  libxcb1-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev`.
+
+CI builds `.app` (Apple Silicon and Intel, ad-hoc signed) and Windows `.exe`
+zips on every push; pushing a `v*` tag publishes them as a GitHub release.
+The ad-hoc signed macOS app is not notarized: on first launch, right-click
+it and choose Open.
+
+## Layout
+
+```
+core/      rongo-core: driver access, shell syntax parser/printer, schema analysis, saved connections
+src/       the GPUI app: connect screen, workspace, Documents / Aggregations / Schema / Indexes
+examples/  shots.rs: render the real UI headlessly and drive it, for screenshots and UI checks
+```
+
+## Tests
+
+```sh
+cargo test -p rongo-core                      # parser, printer, schema, connections
+RONGO_TEST_URI=mongodb://localhost:27017 \
+  cargo test -p rongo-core -- --ignored       # live round trip against a server
+```
+
+CI runs the live test against a real `mongo:4.2` container.
+
+To check the UI without a display (Linux with Mesa lavapipe, or macOS):
+
+```sh
+printf 'frame\nscreenshot /tmp/connect.png\n' | cargo run --example shots --features driver
+```
+
+## Saved connections
+
+Stored in `connections.json` under the config directory
+(`~/Library/Application Support/rongo` on macOS, `%APPDATA%\rongo` on Windows).
+Passwords are only written there if you tick "Save password".

@@ -1,0 +1,473 @@
+//! Everything that talks to the server.
+//!
+//! The UI runs on GPUI's executor; the MongoDB driver needs Tokio. All server
+//! work is therefore spawned on one shared Tokio runtime and the UI awaits the
+//! returned handle, which works from any executor.
+//!
+//! The driver is pinned to 3.8.x on purpose: it is the last release that still
+//! accepts servers reporting wire version 8 (MongoDB 4.2), which includes
+//! Open Telekom Cloud DDS and other 4.2-compatible forks. Newer drivers, like
+//! the one inside MongoDB Compass, refuse to connect to those.
+
+use anyhow::{Context as _, Result, anyhow};
+use bson::{Bson, Document, doc};
+use futures::TryStreamExt as _;
+use mongodb::{
+    Client, IndexModel,
+    options::{ClientOptions, FindOptions, IndexOptions},
+};
+use std::future::Future;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// Documents a stage preview or schema sample shows at most.
+pub const PREVIEW_LIMIT: i64 = 20;
+
+fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("rongo-io")
+            .enable_all()
+            .build()
+            .expect("failed to start the Tokio runtime")
+    })
+}
+
+/// Run `fut` on the Tokio runtime and get a future that resolves on any executor.
+pub fn spawn<T: Send + 'static>(
+    fut: impl Future<Output = Result<T>> + Send + 'static,
+) -> impl Future<Output = Result<T>> + Send + 'static {
+    let handle = runtime().spawn(fut);
+    async move { handle.await.map_err(|e| anyhow!("background task failed: {e}"))? }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Namespace {
+    pub db: String,
+    pub coll: String,
+}
+
+impl Namespace {
+    pub fn new(db: impl Into<String>, coll: impl Into<String>) -> Self {
+        Self { db: db.into(), coll: coll.into() }
+    }
+}
+
+impl std::fmt::Display for Namespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.db, self.coll)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerInfo {
+    pub version: String,
+    pub max_wire_version: i32,
+    pub topology: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatabaseInfo {
+    pub name: String,
+    pub size_on_disk: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CollectionKind {
+    Collection,
+    View,
+    TimeSeries,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionInfo {
+    pub name: String,
+    pub kind: CollectionKind,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FindQuery {
+    pub filter: Document,
+    pub projection: Option<Document>,
+    pub sort: Option<Document>,
+    pub skip: u64,
+    pub limit: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct FindResult {
+    pub docs: Vec<Document>,
+    /// Matching documents, `None` when counting failed or timed out.
+    pub total: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexInfo {
+    pub name: String,
+    pub keys: Document,
+    pub unique: bool,
+    pub sparse: bool,
+    pub hidden: bool,
+    pub ttl_seconds: Option<i64>,
+    pub partial_filter: Option<Document>,
+    /// `$indexStats` accesses since the server started, when available.
+    pub ops: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewIndex {
+    pub keys: Document,
+    pub name: Option<String>,
+    pub unique: bool,
+    pub sparse: bool,
+    pub ttl_seconds: Option<u64>,
+    pub partial_filter: Option<Document>,
+}
+
+#[derive(Clone)]
+pub struct Mongo {
+    client: Client,
+    /// Database named in the connection string, if any. Users with access to a
+    /// single database often cannot run `listDatabases` without filters.
+    default_db: Option<String>,
+}
+
+impl Mongo {
+    pub async fn connect(uri: &str) -> Result<(Self, ServerInfo)> {
+        let mut options = ClientOptions::parse(uri).await.context("invalid connection string")?;
+        options.app_name.get_or_insert_with(|| "rongo".to_string());
+        options.server_selection_timeout.get_or_insert(Duration::from_secs(10));
+        options.connect_timeout.get_or_insert(Duration::from_secs(10));
+        let default_db = options.default_database.clone();
+        let client = Client::with_options(options)?;
+
+        let admin = client.database("admin");
+        // `hello` arrived in 4.4.2 (and 4.2.10); older servers only know isMaster.
+        // Only fall back when the server answered and rejected the command; an
+        // unreachable server must fail once, not wait out a second timeout.
+        let hello = match admin.run_command(doc! { "hello": 1 }).await {
+            Ok(reply) => reply,
+            Err(e) if matches!(*e.kind, mongodb::error::ErrorKind::Command(_)) => admin
+                .run_command(doc! { "isMaster": 1 })
+                .await
+                .context("could not reach the server")?,
+            Err(e) if matches!(*e.kind, mongodb::error::ErrorKind::ServerSelection { .. }) => {
+                return Err(anyhow!(
+                    "Could not reach the server within 10 seconds. Check host, port, TLS settings and that your IP is allowed.\n\nDetails: {e}"
+                ));
+            }
+            Err(e) => return Err(anyhow::Error::new(e).context("could not reach the server")),
+        };
+        let max_wire_version = hello.get_i32("maxWireVersion").unwrap_or_default();
+        let topology = if hello.get_str("setName").is_ok() {
+            "Replica set"
+        } else if hello.get_str("msg").is_ok_and(|m| m == "isdbgrid") {
+            "Sharded cluster"
+        } else {
+            "Standalone"
+        }
+        .to_string();
+        // buildInfo needs no privileges on most deployments but is disabled on
+        // some managed services; the version is cosmetic, so tolerate that.
+        let version = admin
+            .run_command(doc! { "buildInfo": 1 })
+            .await
+            .ok()
+            .and_then(|b| b.get_str("version").ok().map(str::to_string))
+            .unwrap_or_else(|| "unknown".into());
+
+        Ok((Self { client, default_db }, ServerInfo { version, max_wire_version, topology }))
+    }
+
+    fn coll(&self, ns: &Namespace) -> mongodb::Collection<Document> {
+        self.client.database(&ns.db).collection(&ns.coll)
+    }
+
+    pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>> {
+        let reply = self
+            .client
+            .database("admin")
+            .run_command(doc! { "listDatabases": 1, "authorizedDatabases": true })
+            .await;
+        let mut dbs: Vec<DatabaseInfo> = match reply {
+            Ok(reply) => reply
+                .get_array("databases")
+                .map(|a| a.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Bson::as_document)
+                .filter_map(|d| {
+                    Some(DatabaseInfo {
+                        name: d.get_str("name").ok()?.to_string(),
+                        size_on_disk: d
+                            .get("sizeOnDisk")
+                            .and_then(|v| v.as_i64().or(v.as_f64().map(|f| f as i64)).or(v.as_i32().map(i64::from)))
+                            .map(|v| v as u64),
+                    })
+                })
+                .collect(),
+            Err(e) if self.default_db.is_some() => {
+                tracing_note(&format!("listDatabases failed, showing the default database only: {e}"));
+                Vec::new()
+            }
+            Err(e) => return Err(e).context("listing databases"),
+        };
+        if let Some(name) = &self.default_db
+            && !dbs.iter().any(|d| &d.name == name)
+        {
+            dbs.push(DatabaseInfo { name: name.clone(), size_on_disk: None });
+        }
+        dbs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(dbs)
+    }
+
+    pub async fn list_collections(&self, db: &str) -> Result<Vec<CollectionInfo>> {
+        let reply = self
+            .client
+            .database(db)
+            .run_command(doc! { "listCollections": 1, "nameOnly": false, "authorizedCollections": true })
+            .await
+            .with_context(|| format!("listing collections of {db}"))?;
+        let batch = reply
+            .get_document("cursor")
+            .and_then(|c| c.get_array("firstBatch"))
+            .map(|a| a.to_vec())
+            .unwrap_or_default();
+        let mut out: Vec<CollectionInfo> = batch
+            .iter()
+            .filter_map(Bson::as_document)
+            .filter_map(|d| {
+                let name = d.get_str("name").ok()?.to_string();
+                if name.starts_with("system.") {
+                    return None;
+                }
+                let kind = match d.get_str("type").unwrap_or("collection") {
+                    "view" => CollectionKind::View,
+                    "timeseries" => CollectionKind::TimeSeries,
+                    _ => CollectionKind::Collection,
+                };
+                Some(CollectionInfo { name, kind })
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    pub async fn find(&self, ns: &Namespace, q: FindQuery) -> Result<FindResult> {
+        let coll = self.coll(ns);
+        let options = FindOptions::builder()
+            .projection(q.projection.clone().filter(|p| !p.is_empty()))
+            .sort(q.sort.clone().filter(|s| !s.is_empty()))
+            .skip(q.skip)
+            .limit(q.limit)
+            .max_time(Duration::from_secs(60))
+            .build();
+        let docs: Vec<Document> = coll
+            .find(q.filter.clone())
+            .with_options(options)
+            .await?
+            .try_collect()
+            .await?;
+        let total = if q.filter.is_empty() {
+            coll.estimated_document_count().await.ok()
+        } else {
+            coll.count_documents(q.filter).max_time(Duration::from_secs(5)).await.ok()
+        };
+        Ok(FindResult { docs, total })
+    }
+
+    pub async fn insert_many(&self, ns: &Namespace, docs: Vec<Document>) -> Result<usize> {
+        if docs.is_empty() {
+            return Ok(0);
+        }
+        let n = docs.len();
+        self.coll(ns).insert_many(docs).await?;
+        Ok(n)
+    }
+
+    /// Replace the document whose `_id` is `id`. Fails if it no longer exists,
+    /// so an edit never silently turns into a no-op.
+    pub async fn replace_one(&self, ns: &Namespace, id: Bson, mut replacement: Document) -> Result<()> {
+        match replacement.get("_id") {
+            Some(new_id) if *new_id != id => {
+                return Err(anyhow!("_id cannot be changed; clone the document to give it a new _id"));
+            }
+            Some(_) => {}
+            None => {
+                // Keep _id first, as the server would.
+                let mut with_id = doc! { "_id": id.clone() };
+                with_id.extend(replacement);
+                replacement = with_id;
+            }
+        }
+        let result = self.coll(ns).replace_one(doc! { "_id": id }, replacement).await?;
+        if result.matched_count == 0 {
+            return Err(anyhow!("the document was not found; it may have been deleted"));
+        }
+        Ok(())
+    }
+
+    pub async fn delete_one(&self, ns: &Namespace, id: Bson) -> Result<()> {
+        let result = self.coll(ns).delete_one(doc! { "_id": id }).await?;
+        if result.deleted_count == 0 {
+            return Err(anyhow!("the document was not found; it may already be deleted"));
+        }
+        Ok(())
+    }
+
+    pub async fn aggregate(&self, ns: &Namespace, pipeline: Vec<Document>, limit: Option<i64>) -> Result<Vec<Document>> {
+        let mut pipeline = pipeline;
+        let writes = pipeline.last().is_some_and(|s| s.contains_key("$out") || s.contains_key("$merge"));
+        if let (Some(limit), false) = (limit, writes) {
+            pipeline.push(doc! { "$limit": limit });
+        }
+        let docs = self
+            .coll(ns)
+            .aggregate(pipeline)
+            .allow_disk_use(true)
+            .max_time(Duration::from_secs(60))
+            .await?
+            .try_collect()
+            .await?;
+        Ok(docs)
+    }
+
+    pub async fn sample(&self, ns: &Namespace, size: i64) -> Result<Vec<Document>> {
+        self.aggregate(ns, vec![doc! { "$sample": { "size": size } }], None).await
+    }
+
+    pub async fn indexes(&self, ns: &Namespace) -> Result<Vec<IndexInfo>> {
+        let coll = self.coll(ns);
+        let models: Vec<IndexModel> = coll.list_indexes().await?.try_collect().await?;
+        // Usage counters need the `indexStats` privilege; carry on without them.
+        let stats: Vec<Document> = match coll.aggregate(vec![doc! { "$indexStats": {} }]).await {
+            Ok(cursor) => cursor.try_collect().await.unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let ops_for = |name: &str| {
+            stats.iter().find(|s| s.get_str("name") == Ok(name)).and_then(|s| {
+                let ops = s.get_document("accesses").ok()?.get("ops")?;
+                ops.as_i64().or(ops.as_i32().map(i64::from))
+            })
+        };
+        Ok(models
+            .into_iter()
+            .map(|m| {
+                let o = m.options.unwrap_or_default();
+                let name = o.name.clone().unwrap_or_default();
+                IndexInfo {
+                    ops: ops_for(&name),
+                    name,
+                    keys: m.keys,
+                    unique: o.unique.unwrap_or(false),
+                    sparse: o.sparse.unwrap_or(false),
+                    hidden: o.hidden.unwrap_or(false),
+                    ttl_seconds: o.expire_after.map(|d| d.as_secs() as i64),
+                    partial_filter: o.partial_filter_expression,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn create_index(&self, ns: &Namespace, index: NewIndex) -> Result<String> {
+        if index.keys.is_empty() {
+            return Err(anyhow!("an index needs at least one key"));
+        }
+        let options = IndexOptions::builder()
+            .name(index.name.filter(|n| !n.trim().is_empty()))
+            .unique(index.unique.then_some(true))
+            .sparse(index.sparse.then_some(true))
+            .expire_after(index.ttl_seconds.map(Duration::from_secs))
+            .partial_filter_expression(index.partial_filter.filter(|f| !f.is_empty()))
+            .build();
+        let model = IndexModel::builder().keys(index.keys).options(options).build();
+        Ok(self.coll(ns).create_index(model).await?.index_name)
+    }
+
+    pub async fn drop_index(&self, ns: &Namespace, name: &str) -> Result<()> {
+        if name == "_id_" {
+            return Err(anyhow!("the _id index cannot be dropped"));
+        }
+        self.coll(ns).drop_index(name).await?;
+        Ok(())
+    }
+
+    pub async fn create_collection(&self, ns: &Namespace) -> Result<()> {
+        self.client.database(&ns.db).create_collection(&ns.coll).await?;
+        Ok(())
+    }
+
+    pub async fn drop_collection(&self, ns: &Namespace) -> Result<()> {
+        self.coll(ns).drop().await?;
+        Ok(())
+    }
+
+    pub async fn drop_database(&self, db: &str) -> Result<()> {
+        self.client.database(db).drop().await?;
+        Ok(())
+    }
+}
+
+fn tracing_note(message: &str) {
+    eprintln!("rongo: {message}");
+}
+
+/// Render a byte count the way Compass does.
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{bytes} B") } else { format!("{value:.1} {}", UNITS[unit]) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human_size(12), "12 B");
+        assert_eq!(human_size(2048), "2.0 KB");
+        assert_eq!(human_size(5 * 1024 * 1024 + 1), "5.0 MB");
+    }
+
+    /// Runs against a live server when `RONGO_TEST_URI` is set, e.g.
+    /// `RONGO_TEST_URI=mongodb://localhost:27017 cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_round_trip() {
+        let uri = std::env::var("RONGO_TEST_URI").expect("set RONGO_TEST_URI");
+        let out = runtime().block_on(async move {
+            let (m, info) = Mongo::connect(&uri).await?;
+            assert!(info.max_wire_version > 0);
+            let ns = Namespace::new("rongo_test", format!("c{}", std::process::id()));
+            m.create_collection(&ns).await?;
+            m.insert_many(&ns, vec![doc! {"_id": 1, "a": 1}, doc! {"_id": 2, "a": 2}]).await?;
+            let r = m.find(&ns, FindQuery { filter: doc! {"a": {"$gt": 1}}, limit: 10, ..Default::default() }).await?;
+            assert_eq!(r.docs.len(), 1);
+            assert_eq!(r.total, Some(1));
+            m.replace_one(&ns, Bson::Int32(2), doc! {"a": 20}).await?;
+            assert!(m.replace_one(&ns, Bson::Int32(2), doc! {"_id": 3}).await.is_err());
+            let agg = m.aggregate(&ns, vec![doc! {"$match": {"a": 20}}], Some(PREVIEW_LIMIT)).await?;
+            assert_eq!(agg[0].get_i32("_id")?, 2);
+            let name = m.create_index(&ns, NewIndex { keys: doc! {"a": 1}, unique: true, ..Default::default() }).await?;
+            let idx = m.indexes(&ns).await?;
+            assert!(idx.iter().any(|i| i.name == name && i.unique));
+            m.drop_index(&ns, &name).await?;
+            m.delete_one(&ns, Bson::Int32(1)).await?;
+            assert!(m.delete_one(&ns, Bson::Int32(1)).await.is_err());
+            assert!(m.list_collections(&ns.db).await?.iter().any(|c| c.name == ns.coll));
+            assert!(m.list_databases().await?.iter().any(|d| d.name == ns.db));
+            assert_eq!(m.sample(&ns, 5).await?.len(), 1);
+            m.drop_collection(&ns).await?;
+            anyhow::Ok(())
+        });
+        out.unwrap();
+    }
+}
