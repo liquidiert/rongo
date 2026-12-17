@@ -4,6 +4,30 @@ use gpui_kit::component::{ActiveTheme as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use rongo_core::shell::{Printed, Token};
+use std::sync::{Arc, LazyLock};
+
+static LOGO: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(ImageFormat::Png, include_bytes!("../assets/icon-128.png").to_vec()))
+});
+
+/// The app icon at `size`.
+pub fn logo(size: Pixels) -> Img {
+    img(LOGO.clone()).size(size).flex_shrink_0()
+}
+
+/// Logo plus product name.
+pub fn brand(cx: &App) -> Div {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(logo(px(28.)))
+        .child(
+            div()
+                .font_weight(FontWeight::BOLD)
+                .text_color(cx.theme().foreground)
+                .child(crate::APP_NAME),
+        )
+}
 
 /// Monospaced, syntax-colored rendering of printed shell syntax.
 pub fn code(printed: &Printed, cx: &App) -> impl IntoElement + use<> {

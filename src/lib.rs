@@ -1,4 +1,4 @@
-//! Rongo: a native MongoDB GUI in the spirit of Compass.
+//! Rongo Compass: a native MongoDB GUI.
 //!
 //! The binary in `main.rs` only opens a window with [`RongoApp`].
 
@@ -11,6 +11,9 @@ pub mod indexes;
 pub mod schema_view;
 pub mod ui;
 pub mod workspace;
+
+/// Product name shown in titles and the UI.
+pub const APP_NAME: &str = "Rongo Compass";
 
 use connect::{ConnectView, Connected};
 use gpui_kit::component::ActiveTheme as _;
@@ -52,10 +55,10 @@ impl RongoApp {
                 let (screen, sub) = Self::connect_screen(window, cx);
                 this.screen = screen;
                 this._subscription = sub;
-                window.set_window_title("Rongo");
+                window.set_window_title(APP_NAME);
                 cx.notify();
             });
-            window.set_window_title(&format!("Rongo — {}", event.name));
+            window.set_window_title(&format!("{APP_NAME} — {}", event.name));
             this.screen = Screen::Workspace(workspace);
             cx.notify();
         });
@@ -83,7 +86,8 @@ pub fn window_options(cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("Rongo".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
+        app_id: Some("dev.liquidiert.rongo".into()),
         window_min_size: Some(size(px(900.), px(560.))),
         ..Default::default()
     }

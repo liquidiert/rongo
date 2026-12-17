@@ -492,9 +492,15 @@ mod tests {
     #[test]
     #[ignore]
     fn live_tls_hostname_mismatch() {
-        let base = std::env::var("RONGO_TLS_TEST_URI").expect("set RONGO_TLS_TEST_URI");
-        let ca = std::env::var("RONGO_TLS_CA").expect("set RONGO_TLS_CA");
-        let other = std::env::var("RONGO_TLS_OTHER_CA").expect("set RONGO_TLS_OTHER_CA");
+        // Skipped unless configured: `--ignored` runs it alongside the plain live
+        // test, and most environments (CI included) have no such TLS server.
+        let var = |name: &str| std::env::var(name).ok();
+        let (Some(base), Some(ca), Some(other)) =
+            (var("RONGO_TLS_TEST_URI"), var("RONGO_TLS_CA"), var("RONGO_TLS_OTHER_CA"))
+        else {
+            eprintln!("skipped: set RONGO_TLS_TEST_URI, RONGO_TLS_CA and RONGO_TLS_OTHER_CA to run");
+            return;
+        };
         let try_connect = |extra: String| {
             let uri = format!("{base}&serverSelectionTimeoutMS=3000{extra}");
             runtime().block_on(Mongo::connect(&uri)).map(|_| ()).map_err(|e| format!("{e:#}"))

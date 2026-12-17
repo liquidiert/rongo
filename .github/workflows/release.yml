@@ -55,12 +55,13 @@ jobs:
         run: cargo build --release --target x86_64-apple-darwin
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-      - name: Bundle Rongo.app
+      - name: Bundle Rongo Compass.app
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          APP=dist/Rongo.app
+          APP="dist/Rongo Compass.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp assets/rongo.icns "$APP/Contents/Resources/rongo.icns"
           lipo -create \
             target/aarch64-apple-darwin/release/rongo \
             target/x86_64-apple-darwin/release/rongo \
@@ -70,8 +71,9 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>Rongo</string>
-            <key>CFBundleDisplayName</key><string>Rongo</string>
+            <key>CFBundleName</key><string>Rongo Compass</string>
+            <key>CFBundleDisplayName</key><string>Rongo Compass</string>
+            <key>CFBundleIconFile</key><string>rongo</string>
             <key>CFBundleIdentifier</key><string>dev.liquidiert.rongo</string>
             <key>CFBundleExecutable</key><string>rongo</string>
             <key>CFBundleVersion</key><string>${VERSION}</string>
@@ -90,11 +92,11 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           ln -s /Applications dist/Applications
-          hdiutil create -volname "Rongo" -srcfolder dist -ov -format UDZO "Rongo-${VERSION}-macos-universal.dmg"
+          hdiutil create -volname "Rongo Compass" -srcfolder dist -ov -format UDZO "RongoCompass-${VERSION}-macos-universal.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: rongo-macos
-          path: Rongo-*.dmg
+          path: RongoCompass-*.dmg
           if-no-files-found: error
           retention-days: 30
 
@@ -130,12 +132,12 @@ jobs:
         run: |
           $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq rongo | Select-Object -ExpandProperty version
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/rongo.exe dist/Rongo.exe
-          Compress-Archive -Path dist/Rongo.exe -DestinationPath "Rongo-$version-windows-x64.zip"
+          Copy-Item target/release/rongo.exe "dist/Rongo Compass.exe"
+          Compress-Archive -Path "dist/Rongo Compass.exe" -DestinationPath "RongoCompass-$version-windows-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: rongo-windows
-          path: Rongo-*.zip
+          path: RongoCompass-*.zip
           if-no-files-found: error
           retention-days: 30
 
@@ -151,13 +153,13 @@ jobs:
         with:
           merge-multiple: true
       - name: Checksums
-        run: sha256sum Rongo-* > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: sha256sum RongoCompass-* > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            Rongo-*
+            RongoCompass-*
             SHA256SUMS.txt
           generate_release_notes: true
           body: |
-            **macOS:** open the `.dmg` and drag Rongo to Applications. The app is ad-hoc signed, not notarized: on first launch, right-click Rongo and choose Open.
-            **Windows:** unzip and run `Rongo.exe`. SmartScreen may warn about an unknown publisher; choose More info > Run anyway.
+            **macOS:** open the `.dmg` and drag Rongo Compass to Applications. The app is ad-hoc signed, not notarized: on first launch, right-click Rongo Compass and choose Open.
+            **Windows:** unzip and run `Rongo Compass.exe`. SmartScreen may warn about an unknown publisher; choose More info > Run anyway.

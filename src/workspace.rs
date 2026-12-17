@@ -297,6 +297,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_1()
+                    .child(div().mr_1().child(ui::logo(px(20.))))
                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(self.name.clone()))
                     .child(
                         Button::new("refresh")

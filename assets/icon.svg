@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Rongo Compass: a crab whose shell is a compass dial. Original artwork. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16425b"/>
+      <stop offset="1" stop-color="#0b2233"/>
+    </linearGradient>
+    <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff8a5c"/>
+      <stop offset="1" stop-color="#e4552f"/>
+    </linearGradient>
+    <radialGradient id="face" cx="0.5" cy="0.42" r="0.6">
+      <stop offset="0" stop-color="#fffaf3"/>
+      <stop offset="1" stop-color="#f3e3d0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- tile -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#bg)"/>
+
+  <g stroke="#e9603a" stroke-linecap="round" fill="none">
+    <!-- legs, three a side -->
+    <g stroke-width="34">
+      <path d="M318 600 C 250 610 205 650 178 712"/>
+      <path d="M312 666 C 250 690 215 738 200 800"/>
+      <path d="M340 724 C 290 760 268 808 262 860"/>
+      <path d="M706 600 C 774 610 819 650 846 712"/>
+      <path d="M712 666 C 774 690 809 738 824 800"/>
+      <path d="M684 724 C 734 760 756 808 762 860"/>
+    </g>
+    <!-- arms -->
+    <g stroke-width="40">
+      <path d="M352 470 C 290 440 250 390 246 320"/>
+      <path d="M672 470 C 734 440 774 390 778 320"/>
+    </g>
+  </g>
+
+  <!-- claws: open pincers -->
+  <g fill="url(#shell)">
+    <path d="M246 332 C 172 318 136 250 160 182 C 182 228 222 248 262 244 C 248 214 252 176 276 150 C 312 196 316 262 290 306 C 280 322 264 332 246 332 Z"/>
+    <path d="M778 332 C 852 318 888 250 864 182 C 842 228 802 248 762 244 C 776 214 772 176 748 150 C 712 196 708 262 734 306 C 744 322 760 332 778 332 Z"/>
+  </g>
+
+  <!-- eye stalks -->
+  <g stroke="#e9603a" stroke-width="22" stroke-linecap="round">
+    <path d="M454 358 L 438 300"/>
+    <path d="M570 358 L 586 300"/>
+  </g>
+  <circle cx="436" cy="288" r="26" fill="#fffaf3"/>
+  <circle cx="588" cy="288" r="26" fill="#fffaf3"/>
+  <circle cx="440" cy="284" r="12" fill="#0b2233"/>
+  <circle cx="584" cy="284" r="12" fill="#0b2233"/>
+
+  <!-- shell = compass housing -->
+  <circle cx="512" cy="590" r="236" fill="url(#shell)"/>
+  <circle cx="512" cy="590" r="186" fill="url(#face)"/>
+
+  <!-- ticks -->
+  <g stroke="#0b2233" stroke-linecap="round">
+    <g stroke-width="14">
+      <path d="M512 418 V 452"/>
+      <path d="M512 728 V 762"/>
+      <path d="M340 590 H 374"/>
+      <path d="M650 590 H 684"/>
+    </g>
+    <g stroke-width="8" opacity="0.55">
+      <path d="M390 468 L 404 482"/>
+      <path d="M634 468 L 620 482"/>
+      <path d="M390 712 L 404 698"/>
+      <path d="M634 712 L 620 698"/>
+    </g>
+  </g>
+
+  <!-- needle -->
+  <path d="M512 444 L 552 590 L 472 590 Z" fill="#d7332a"/>
+  <path d="M512 736 L 552 590 L 472 590 Z" fill="#16425b"/>
+  <circle cx="512" cy="590" r="22" fill="#fffaf3" stroke="#0b2233" stroke-width="8"/>
+</svg>

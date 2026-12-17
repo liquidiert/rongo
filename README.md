@@ -1,4 +1,4 @@
-# Rongo
+# <img src="assets/icon.png" width="44" align="top"> Rongo Compass
 
 A fast, native MongoDB GUI in the spirit of MongoDB Compass, built with Rust and
 [GPUI](https://github.com/zed-industries/gpui) / [GPUI Kit](https://gpui-kit.com).
@@ -81,7 +81,7 @@ cargo run --release
   real MongoDB 4.2 and 7.0, a wire-version-8 check through
   `scripts/wire8_proxy.py`, and clippy on macOS and Windows. When those pass,
   it builds the apps: download `rongo-macos` (universal `.dmg`) and
-  `rongo-windows` (`Rongo.exe` in a zip) from the run's Artifacts section
+  `rongo-windows` (`Rongo Compass.exe` in a zip) from the run's Artifacts section
   (kept 30 days).
 - **Release** (`.github/workflows/release.yml`): push a tag to publish.
   ```sh
@@ -100,6 +100,7 @@ and choose Open. Windows SmartScreen may warn about an unknown publisher.
 ```
 vendor/    MongoDB Rust driver 3.11.0, patched for MongoDB 4.2 (see vendor/PATCHES.md)
 scripts/   wire8_proxy.py: make any server look like 4.2 for testing
+assets/    app icon (icon.svg is the source; PNG, .icns and .ico are generated from it)
 core/      rongo-core: driver access, shell syntax parser/printer, schema analysis, saved connections
 src/       the GPUI app: connect screen, workspace, Documents / Aggregations / Schema / Indexes
 examples/  shots.rs: render the real UI headlessly and drive it, for screenshots and UI checks
