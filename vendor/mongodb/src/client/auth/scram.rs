@@ -225,10 +225,41 @@ impl ScramVersion {
         server_final.validate(salted_password.as_slice(), &client_final, self)?;
 
         if !server_final.done {
-            return Err(Error::authentication_error(
-                "SCRAM",
-                "expected SCRAM authentication to have completed",
-            ));
+            // rongo patch: restored from driver 3.8. MongoDB < 4.4 ignores skipEmptyExchange and
+            // ends the conversation only after this extra round trip: a client no-op followed by
+            // a server no-op with "done: true". Upstream 3.9+ fails here instead.
+            let noop = SaslContinue::new(
+                source.into(),
+                server_final.conversation_id.clone(),
+                Vec::new(),
+                server_api.cloned(),
+            );
+            let command = noop.into_command();
+
+            let server_noop_response = conn.send_message(command).await?;
+            let server_noop_response_document: Document =
+                server_noop_response.auth_response_body("SCRAM")?;
+
+            if server_noop_response_document
+                .get("conversationId")
+                .map(|id| id == &server_final.conversation_id)
+                != Some(true)
+            {
+                return Err(Error::authentication_error(
+                    "SCRAM",
+                    "mismatched conversationId's",
+                ));
+            };
+
+            if !server_noop_response_document
+                .get_bool("done")
+                .unwrap_or(false)
+            {
+                return Err(Error::authentication_error(
+                    "SCRAM",
+                    "authentication did not complete successfully",
+                ));
+            }
         }
 
         if should_update_cache {

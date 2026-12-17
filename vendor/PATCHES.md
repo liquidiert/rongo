@@ -13,6 +13,7 @@ drops the special handling 4.2 needs. Open Telekom Cloud DDS and other
 | --- | --- | --- |
 | `DRIVER_MIN_WIRE_VERSION` 9 → 8 | `sdam/description/server.rs` | Accept 4.2 servers. |
 | Retryable write codes on wire ≤ 8 | `error.rs`, `client/executor.rs` | 4.2 does not add the `RetryableWriteError` label itself, so the driver must decide from the error code (as 3.8 did). Without this, a write during a replica-set failover is not retried. |
+| SCRAM login: extra empty round trip on < 4.4 | `client/auth/scram.rs` | 4.2 ignores `skipEmptyExchange` and finishes the login only after a client no-op and a server reply with `done: true`. Upstream 3.9+ fails with "expected SCRAM authentication to have completed" (restored from 3.8). |
 | `tlsAllowInvalidHostnames` with rustls | `client/options.rs`, `runtime/tls_rustls.rs` | Upstream only has the setting with OpenSSL and never parses the URI key, so the option was rejected. Now parsed, and with rustls a verifier checks the chain against the CA as usual and accepts only a host-name mismatch (`AnyNameVerifier`). Needed when a server is reached by IP, as with OTC DDS. |
 | No `comment` on `getMore` below wire 9 | `operation/find.rs`, `operation/aggregate.rs`, `operation/run_cursor_command.rs` | 4.2 rejects `comment` on `getMore`. |
 
@@ -24,8 +25,10 @@ use change streams.
 1. Copy the new release's source from crates.io over `vendor/mongodb`
    (keep this file and the `.patch`).
 2. `patch -p1 -d vendor/mongodb < vendor/rongo-mongodb-4.2.patch` and fix
-   any rejects. Look for new wire-version checks first:
-   `grep -rnE "wire_version.*[<>]=? *[0-9]|WIRE_VERSION" vendor/mongodb/src`.
+   any rejects. Then diff the old and new upstream releases for removed code
+   that mentions older servers, not only version checks (the SCRAM round trip
+   above had none):
+   `diff -ru old/src new/src | grep -nE "^-.*(4\.4|4\.2|older|legacy|wire|done)"`.
 3. Bump the `mongodb = "=x.y.z"` requirement in `core/Cargo.toml`.
 4. Test `tlsAllowInvalidHostnames` against a TLS server whose certificate names
    another host (`live_tls_hostname_mismatch` in `core/src/mongo.rs` says

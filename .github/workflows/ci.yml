@@ -32,6 +32,11 @@ jobs:
       mongo:
         image: mongo:${{ matrix.mongo }}
         ports: ["27017:27017"]
+        # Authentication on: the live test then runs the SCRAM login, which
+        # 4.2 finishes differently from 4.4+ (extra empty round trip).
+        env:
+          MONGO_INITDB_ROOT_USERNAME: rongo
+          MONGO_INITDB_ROOT_PASSWORD: rongo-ci-password
     steps:
       # The repository uses SHA-256 object IDs, which actions/checkout cannot
       # fetch ("couldn't find remote ref <64 hex>"), so check out with git.
@@ -59,7 +64,7 @@ jobs:
       - name: Live round trip
         run: cargo test -p rongo-core -- --ignored
         env:
-          RONGO_TEST_URI: mongodb://localhost:27017
+          RONGO_TEST_URI: mongodb://rongo:rongo-ci-password@localhost:27017/?authSource=admin
 
   wire8:
     name: Wire version 8 via proxy
@@ -70,6 +75,9 @@ jobs:
       mongo:
         image: mongo:7.0
         ports: ["27017:27017"]
+        env:
+          MONGO_INITDB_ROOT_USERNAME: rongo
+          MONGO_INITDB_ROOT_PASSWORD: rongo-ci-password
     steps:
       # The repository uses SHA-256 object IDs, which actions/checkout cannot
       # fetch ("couldn't find remote ref <64 hex>"), so check out with git.
@@ -103,7 +111,7 @@ jobs:
       - name: Live round trip through the proxy
         run: cargo test -p rongo-core -- --ignored
         env:
-          RONGO_TEST_URI: mongodb://127.0.0.1:27018
+          RONGO_TEST_URI: mongodb://rongo:rongo-ci-password@127.0.0.1:27018/?authSource=admin
 
   clippy:
     name: Clippy ${{ matrix.name }}
