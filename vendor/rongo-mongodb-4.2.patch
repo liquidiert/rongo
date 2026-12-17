@@ -1,4 +1,4 @@
-diff -ru a/src/client/executor.rs src/client/executor.rs
+diff -ru a/src/client/executor.rs b/src/client/executor.rs
 --- a/src/client/executor.rs	2026-12-17 10:25:11.327377038 +0100
 +++ b/src/client/executor.rs	2026-12-17 10:25:11.579278295 +0100
 @@ -490,6 +490,7 @@
@@ -80,7 +80,95 @@ diff -ru a/src/client/executor.rs src/client/executor.rs
                      self.add_label(RETRYABLE_WRITE_ERROR);
                  }
              }
-diff -ru a/src/error.rs src/error.rs
+diff -ru a/src/client/options.rs b/src/client/options.rs
+--- a/src/client/options.rs	2026-12-17 10:25:11.327465550 +0100
++++ b/src/client/options.rs	2026-12-17 14:23:13.964207689 +0100
+@@ -57,7 +57,7 @@
+ 
+ const TLS_INSECURE: &str = "tlsinsecure";
+ const TLS_ALLOW_INVALID_CERTIFICATES: &str = "tlsallowinvalidcertificates";
+-#[cfg(feature = "openssl-tls")]
++// rongo patch: available without openssl-tls too.
+ const TLS_ALLOW_INVALID_HOSTNAMES: &str = "tlsallowinvalidhostnames";
+ const PROXY_HOST: &str = "proxyhost";
+ const PROXY_PORT: &str = "proxyport";
+@@ -1296,7 +1296,9 @@
+     /// is invalid.
+     ///
+     /// The default value is to error on invalid hostnames.
+-    #[cfg(feature = "openssl-tls")]
++    ///
++    /// rongo patch: also supported with rustls. The certificate chain is still verified;
++    /// only a name mismatch between the certificate and the host is accepted.
+     pub allow_invalid_hostnames: Option<bool>,
+ 
+     /// If set, the key in `cert_key_file_path` must be encrypted with this password.
+@@ -1310,7 +1312,6 @@
+             allow_invalid_certificates,
+             ca_file_path,
+             cert_key_file_path,
+-            #[cfg(feature = "openssl-tls")]
+             allow_invalid_hostnames,
+             #[cfg(feature = "cert-key-password")]
+             tls_certificate_key_file_password,
+@@ -1319,7 +1320,6 @@
+         d.field("allow_invalid_certificates", allow_invalid_certificates)
+             .field("ca_file_path", ca_file_path)
+             .field("cert_key_file_path", cert_key_file_path);
+-        #[cfg(feature = "openssl-tls")]
+         d.field("allow_invalid_hostnames", allow_invalid_hostnames);
+         #[cfg(feature = "cert-key-password")]
+         d.field(
+@@ -2145,7 +2145,6 @@
+                         opts.push_bool("tlsAllowInvalidCertificates", allow_invalid_certificates);
+                     }
+ 
+-                    #[cfg(feature = "openssl-tls")]
+                     if let Some(allow_invalid_hostnames) = options.allow_invalid_hostnames {
+                         opts.push_bool("tlsAllowInvalidHostnames", allow_invalid_hostnames);
+                     }
+@@ -2429,10 +2428,7 @@
+         }
+ 
+         if keys.contains(TLS_INSECURE) {
+-            #[cfg(feature = "openssl-tls")]
+             let disallowed = [TLS_ALLOW_INVALID_CERTIFICATES, TLS_ALLOW_INVALID_HOSTNAMES];
+-            #[cfg(not(feature = "openssl-tls"))]
+-            let disallowed = [TLS_ALLOW_INVALID_CERTIFICATES];
+             for option in disallowed {
+                 if keys.contains(option) {
+                     return Err(Error::invalid_argument(format!(
+@@ -2788,10 +2784,25 @@
+                 {
+                     Tls::Enabled(options) => {
+                         options.allow_invalid_certificates = Some(val);
+-                        #[cfg(feature = "openssl-tls")]
+-                        {
+-                            options.allow_invalid_hostnames = Some(val);
+-                        }
++                        options.allow_invalid_hostnames = Some(val);
++                    }
++                    Tls::Disabled => {
++                        return Err(Error::invalid_argument(format!(
++                            "cannot set {key} when TLS is disabled"
++                        )));
++                    }
++                }
++            }
++            // rongo patch: upstream never parses this key, so the URI option was rejected.
++            TLS_ALLOW_INVALID_HOSTNAMES => {
++                let val = get_bool!(value, key);
++
++                match self
++                    .tls
++                    .get_or_insert_with(|| Tls::Enabled(Default::default()))
++                {
++                    Tls::Enabled(options) => {
++                        options.allow_invalid_hostnames = Some(val);
+                     }
+                     Tls::Disabled => {
+                         return Err(Error::invalid_argument(format!(
+diff -ru a/src/error.rs b/src/error.rs
 --- a/src/error.rs	2026-12-17 10:25:11.328487313 +0100
 +++ b/src/error.rs	2026-12-17 10:25:11.578976111 +0100
 @@ -38,6 +38,12 @@
@@ -143,7 +231,7 @@ diff -ru a/src/error.rs src/error.rs
      }
  
      pub(crate) fn should_add_unknown_transaction_commit_result_label(&self) -> bool {
-diff -ru a/src/operation/aggregate.rs src/operation/aggregate.rs
+diff -ru a/src/operation/aggregate.rs b/src/operation/aggregate.rs
 --- a/src/operation/aggregate.rs	2026-12-17 10:25:11.328806906 +0100
 +++ b/src/operation/aggregate.rs	2026-12-17 10:25:11.579682792 +0100
 @@ -95,7 +95,16 @@
@@ -164,7 +252,7 @@ diff -ru a/src/operation/aggregate.rs src/operation/aggregate.rs
          )
      }
  
-diff -ru a/src/operation/find.rs src/operation/find.rs
+diff -ru a/src/operation/find.rs b/src/operation/find.rs
 --- a/src/operation/find.rs	2026-12-17 10:25:11.328985134 +0100
 +++ b/src/operation/find.rs	2026-12-17 10:25:11.579578480 +0100
 @@ -102,7 +102,16 @@
@@ -185,7 +273,7 @@ diff -ru a/src/operation/find.rs src/operation/find.rs
          )
      }
  
-diff -ru a/src/operation/run_cursor_command.rs src/operation/run_cursor_command.rs
+diff -ru a/src/operation/run_cursor_command.rs b/src/operation/run_cursor_command.rs
 --- a/src/operation/run_cursor_command.rs	2026-12-17 10:25:11.329110380 +0100
 +++ b/src/operation/run_cursor_command.rs	2026-12-17 10:25:11.579798662 +0100
 @@ -61,7 +61,16 @@
@@ -206,7 +294,94 @@ diff -ru a/src/operation/run_cursor_command.rs src/operation/run_cursor_command.
              )
          }
          .boxed()
-diff -ru a/src/sdam/description/server.rs src/sdam/description/server.rs
+diff -ru a/src/runtime/tls_rustls.rs b/src/runtime/tls_rustls.rs
+--- a/src/runtime/tls_rustls.rs	2026-12-17 10:25:11.329349564 +0100
++++ b/src/runtime/tls_rustls.rs	2026-12-17 14:23:13.966868374 +0100
+@@ -85,7 +85,7 @@
+         .map_err(|e| ErrorKind::InvalidTlsConfig {
+             message: format!("built-in provider should support default protocol versions: {e}"),
+         })?
+-        .with_root_certificates(store);
++        .with_root_certificates(store.clone());
+ 
+     let mut config = if let Some(path) = cfg.cert_key_file_path {
+         let mut file = BufReader::new(File::open(&path)?);
+@@ -137,6 +137,21 @@
+         config_builder.with_no_client_auth()
+     };
+ 
++    if cfg.allow_invalid_hostnames == Some(true) && cfg.allow_invalid_certificates != Some(true) {
++        // rongo patch: verify the chain against the roots, accept a name mismatch only.
++        let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
++            Arc::new(store),
++            Arc::new(provider::default_provider()),
++        )
++        .build()
++        .map_err(|e| ErrorKind::InvalidTlsConfig {
++            message: format!("could not build the certificate verifier: {e}"),
++        })?;
++        config
++            .dangerous()
++            .set_certificate_verifier(Arc::new(danger::AnyNameVerifier(inner)));
++    }
++
+     if let Some(true) = cfg.allow_invalid_certificates {
+         // nosemgrep: rustls-dangerous
+         config // mongodb rating: No Fix Needed
+@@ -159,6 +174,52 @@
+         SignatureScheme,
+     };
+ 
++    /// Full chain verification, but a certificate that does not name the host is accepted
++    /// (`tlsAllowInvalidHostnames`). rongo patch.
++    #[derive(Debug)]
++    pub(super) struct AnyNameVerifier(pub(super) Arc<rustls::client::WebPkiServerVerifier>);
++
++    impl ServerCertVerifier for AnyNameVerifier {
++        fn verify_server_cert(
++            &self,
++            end_entity: &CertificateDer<'_>,
++            intermediates: &[CertificateDer<'_>],
++            server_name: &ServerName<'_>,
++            ocsp: &[u8],
++            now: UnixTime,
++        ) -> std::result::Result<ServerCertVerified, TlsError> {
++            match self.0.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
++                Err(TlsError::InvalidCertificate(
++                    rustls::CertificateError::NotValidForName
++                    | rustls::CertificateError::NotValidForNameContext { .. },
++                )) => Ok(ServerCertVerified::assertion()),
++                other => other,
++            }
++        }
++
++        fn verify_tls12_signature(
++            &self,
++            message: &[u8],
++            cert: &CertificateDer<'_>,
++            dss: &DigitallySignedStruct,
++        ) -> std::result::Result<HandshakeSignatureValid, TlsError> {
++            self.0.verify_tls12_signature(message, cert, dss)
++        }
++
++        fn verify_tls13_signature(
++            &self,
++            message: &[u8],
++            cert: &CertificateDer<'_>,
++            dss: &DigitallySignedStruct,
++        ) -> std::result::Result<HandshakeSignatureValid, TlsError> {
++            self.0.verify_tls13_signature(message, cert, dss)
++        }
++
++        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
++            self.0.supported_verify_schemes()
++        }
++    }
++
+     #[derive(Debug)]
+     pub(super) struct NoCertVerifier(pub(super) CryptoProvider);
+ 
+diff -ru a/src/sdam/description/server.rs b/src/sdam/description/server.rs
 --- a/src/sdam/description/server.rs	2026-12-17 10:25:11.329412201 +0100
 +++ b/src/sdam/description/server.rs	2026-12-17 10:25:11.577963819 +0100
 @@ -14,7 +14,8 @@

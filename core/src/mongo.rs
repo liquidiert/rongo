@@ -154,9 +154,7 @@ impl Mongo {
                 .await
                 .context("could not reach the server")?,
             Err(e) if matches!(*e.kind, mongodb::error::ErrorKind::ServerSelection { .. }) => {
-                return Err(anyhow!(
-                    "Could not reach the server within 10 seconds. Check host, port, TLS settings and that your IP is allowed.\n\nDetails: {e}"
-                ));
+                return Err(anyhow!("{}\n\nDetails: {e}", explain_selection_error(&e.to_string())));
             }
             Err(e) => return Err(anyhow::Error::new(e).context("could not reach the server")),
         };
@@ -423,6 +421,24 @@ impl Mongo {
     }
 }
 
+/// A readable first line for a failed connection, from the driver's message.
+fn explain_selection_error(details: &str) -> &'static str {
+    if details.contains("not valid for name") {
+        "The server's TLS certificate does not name this host. If you connect by IP address or \
+         through another hostname, add tlsAllowInvalidHostnames=true to the connection string \
+         (the certificate itself is still checked)."
+    } else if details.contains("UnknownIssuer") || details.contains("unable to get local issuer") {
+        "The server's TLS certificate is not signed by a trusted CA. Add tlsCAFile=<path to the \
+         CA certificate> to the connection string, e.g. the ca.crt your provider offers for download."
+    } else if details.contains("invalid peer certificate") || details.contains("certificate") {
+        "The server's TLS certificate was rejected. Check tlsCAFile, or the certificate's validity dates."
+    } else if details.contains("Connection refused") {
+        "Connection refused: nothing is listening on that host and port."
+    } else {
+        "Could not reach the server. Check host, port, TLS settings and that your IP is allowed."
+    }
+}
+
 fn tracing_note(message: &str) {
     eprintln!("rongo: {message}");
 }
@@ -448,6 +464,48 @@ mod tests {
         assert_eq!(human_size(12), "12 B");
         assert_eq!(human_size(2048), "2.0 KB");
         assert_eq!(human_size(5 * 1024 * 1024 + 1), "5.0 MB");
+    }
+
+    #[test]
+    fn connection_errors_are_explained() {
+        assert!(explain_selection_error("invalid peer certificate: certificate not valid for name \"10.0.0.1\"").contains("tlsAllowInvalidHostnames"));
+        assert!(explain_selection_error("invalid peer certificate: UnknownIssuer").contains("tlsCAFile"));
+        assert!(explain_selection_error("Connection refused (os error 111)").starts_with("Connection refused"));
+    }
+
+    #[test]
+    fn tls_allow_invalid_hostnames_parses() {
+        let parse = |uri: &str| runtime().block_on(async { ClientOptions::parse(uri).await });
+        let opts = parse("mongodb://10.0.0.1:8635/?tls=true&tlsAllowInvalidHostnames=true&tlsCAFile=ca.crt").unwrap();
+        let Some(mongodb::options::Tls::Enabled(tls)) = opts.tls else { panic!("TLS should be on") };
+        assert_eq!(tls.allow_invalid_hostnames, Some(true));
+        assert_eq!(tls.allow_invalid_certificates, None, "must not switch off chain verification");
+        // Combining it with tlsInsecure is ambiguous, as for tlsAllowInvalidCertificates.
+        assert!(parse("mongodb://h/?tlsInsecure=true&tlsAllowInvalidHostnames=true").is_err());
+        assert!(parse("mongodb://h/?tls=false&tlsAllowInvalidHostnames=true").is_err());
+    }
+
+    /// TLS against a live server whose certificate names another host. Set
+    /// `RONGO_TLS_TEST_URI` (e.g. `mongodb://127.0.0.1:27019/?tls=true`),
+    /// `RONGO_TLS_CA` (the CA that issued the server certificate) and
+    /// `RONGO_TLS_OTHER_CA` (an unrelated CA), then run with `--ignored`.
+    #[test]
+    #[ignore]
+    fn live_tls_hostname_mismatch() {
+        let base = std::env::var("RONGO_TLS_TEST_URI").expect("set RONGO_TLS_TEST_URI");
+        let ca = std::env::var("RONGO_TLS_CA").expect("set RONGO_TLS_CA");
+        let other = std::env::var("RONGO_TLS_OTHER_CA").expect("set RONGO_TLS_OTHER_CA");
+        let try_connect = |extra: String| {
+            let uri = format!("{base}&serverSelectionTimeoutMS=3000{extra}");
+            runtime().block_on(Mongo::connect(&uri)).map(|_| ()).map_err(|e| format!("{e:#}"))
+        };
+        let strict = try_connect(format!("&tlsCAFile={ca}"));
+        assert!(strict.is_err(), "a name mismatch must fail by default");
+        try_connect(format!("&tlsCAFile={ca}&tlsAllowInvalidHostnames=true")).expect("name mismatch allowed");
+        let untrusted = try_connect(format!("&tlsCAFile={other}&tlsAllowInvalidHostnames=true"));
+        assert!(untrusted.is_err(), "the chain must still be verified");
+        try_connect(format!("&tlsCAFile={other}&tlsAllowInvalidCertificates=true")).expect("insecure mode");
+        eprintln!("strict: {}\nuntrusted CA: {}", strict.unwrap_err(), untrusted.unwrap_err());
     }
 
     /// Runs against a live server when `RONGO_TEST_URI` is set, e.g.

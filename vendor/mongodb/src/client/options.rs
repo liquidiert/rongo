@@ -57,7 +57,7 @@ pub(crate) const DEFAULT_PORT: u16 = 27017;
 
 const TLS_INSECURE: &str = "tlsinsecure";
 const TLS_ALLOW_INVALID_CERTIFICATES: &str = "tlsallowinvalidcertificates";
-#[cfg(feature = "openssl-tls")]
+// rongo patch: available without openssl-tls too.
 const TLS_ALLOW_INVALID_HOSTNAMES: &str = "tlsallowinvalidhostnames";
 const PROXY_HOST: &str = "proxyhost";
 const PROXY_PORT: &str = "proxyport";
@@ -1296,7 +1296,9 @@ pub struct TlsOptions {
     /// is invalid.
     ///
     /// The default value is to error on invalid hostnames.
-    #[cfg(feature = "openssl-tls")]
+    ///
+    /// rongo patch: also supported with rustls. The certificate chain is still verified;
+    /// only a name mismatch between the certificate and the host is accepted.
     pub allow_invalid_hostnames: Option<bool>,
 
     /// If set, the key in `cert_key_file_path` must be encrypted with this password.
@@ -1310,7 +1312,6 @@ impl Debug for TlsOptions {
             allow_invalid_certificates,
             ca_file_path,
             cert_key_file_path,
-            #[cfg(feature = "openssl-tls")]
             allow_invalid_hostnames,
             #[cfg(feature = "cert-key-password")]
             tls_certificate_key_file_password,
@@ -1319,7 +1320,6 @@ impl Debug for TlsOptions {
         d.field("allow_invalid_certificates", allow_invalid_certificates)
             .field("ca_file_path", ca_file_path)
             .field("cert_key_file_path", cert_key_file_path);
-        #[cfg(feature = "openssl-tls")]
         d.field("allow_invalid_hostnames", allow_invalid_hostnames);
         #[cfg(feature = "cert-key-password")]
         d.field(
@@ -2145,7 +2145,6 @@ impl ConnectionString {
                         opts.push_bool("tlsAllowInvalidCertificates", allow_invalid_certificates);
                     }
 
-                    #[cfg(feature = "openssl-tls")]
                     if let Some(allow_invalid_hostnames) = options.allow_invalid_hostnames {
                         opts.push_bool("tlsAllowInvalidHostnames", allow_invalid_hostnames);
                     }
@@ -2429,10 +2428,7 @@ impl ConnectionString {
         }
 
         if keys.contains(TLS_INSECURE) {
-            #[cfg(feature = "openssl-tls")]
             let disallowed = [TLS_ALLOW_INVALID_CERTIFICATES, TLS_ALLOW_INVALID_HOSTNAMES];
-            #[cfg(not(feature = "openssl-tls"))]
-            let disallowed = [TLS_ALLOW_INVALID_CERTIFICATES];
             for option in disallowed {
                 if keys.contains(option) {
                     return Err(Error::invalid_argument(format!(
@@ -2788,10 +2784,25 @@ impl ConnectionString {
                 {
                     Tls::Enabled(options) => {
                         options.allow_invalid_certificates = Some(val);
-                        #[cfg(feature = "openssl-tls")]
-                        {
-                            options.allow_invalid_hostnames = Some(val);
-                        }
+                        options.allow_invalid_hostnames = Some(val);
+                    }
+                    Tls::Disabled => {
+                        return Err(Error::invalid_argument(format!(
+                            "cannot set {key} when TLS is disabled"
+                        )));
+                    }
+                }
+            }
+            // rongo patch: upstream never parses this key, so the URI option was rejected.
+            TLS_ALLOW_INVALID_HOSTNAMES => {
+                let val = get_bool!(value, key);
+
+                match self
+                    .tls
+                    .get_or_insert_with(|| Tls::Enabled(Default::default()))
+                {
+                    Tls::Enabled(options) => {
+                        options.allow_invalid_hostnames = Some(val);
                     }
                     Tls::Disabled => {
                         return Err(Error::invalid_argument(format!(

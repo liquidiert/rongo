@@ -85,7 +85,7 @@ fn make_rustls_config(cfg: TlsOptions) -> Result<rustls::ClientConfig> {
         .map_err(|e| ErrorKind::InvalidTlsConfig {
             message: format!("built-in provider should support default protocol versions: {e}"),
         })?
-        .with_root_certificates(store);
+        .with_root_certificates(store.clone());
 
     let mut config = if let Some(path) = cfg.cert_key_file_path {
         let mut file = BufReader::new(File::open(&path)?);
@@ -137,6 +137,21 @@ fn make_rustls_config(cfg: TlsOptions) -> Result<rustls::ClientConfig> {
         config_builder.with_no_client_auth()
     };
 
+    if cfg.allow_invalid_hostnames == Some(true) && cfg.allow_invalid_certificates != Some(true) {
+        // rongo patch: verify the chain against the roots, accept a name mismatch only.
+        let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(store),
+            Arc::new(provider::default_provider()),
+        )
+        .build()
+        .map_err(|e| ErrorKind::InvalidTlsConfig {
+            message: format!("could not build the certificate verifier: {e}"),
+        })?;
+        config
+            .dangerous()
+            .set_certificate_verifier(Arc::new(danger::AnyNameVerifier(inner)));
+    }
+
     if let Some(true) = cfg.allow_invalid_certificates {
         // nosemgrep: rustls-dangerous
         config // mongodb rating: No Fix Needed
@@ -158,6 +173,52 @@ mod danger {
         DigitallySignedStruct,
         SignatureScheme,
     };
+
+    /// Full chain verification, but a certificate that does not name the host is accepted
+    /// (`tlsAllowInvalidHostnames`). rongo patch.
+    #[derive(Debug)]
+    pub(super) struct AnyNameVerifier(pub(super) Arc<rustls::client::WebPkiServerVerifier>);
+
+    impl ServerCertVerifier for AnyNameVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            intermediates: &[CertificateDer<'_>],
+            server_name: &ServerName<'_>,
+            ocsp: &[u8],
+            now: UnixTime,
+        ) -> std::result::Result<ServerCertVerified, TlsError> {
+            match self.0.verify_server_cert(end_entity, intermediates, server_name, ocsp, now) {
+                Err(TlsError::InvalidCertificate(
+                    rustls::CertificateError::NotValidForName
+                    | rustls::CertificateError::NotValidForNameContext { .. },
+                )) => Ok(ServerCertVerified::assertion()),
+                other => other,
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> std::result::Result<HandshakeSignatureValid, TlsError> {
+            self.0.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> std::result::Result<HandshakeSignatureValid, TlsError> {
+            self.0.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.supported_verify_schemes()
+        }
+    }
 
     #[derive(Debug)]
     pub(super) struct NoCertVerifier(pub(super) CryptoProvider);

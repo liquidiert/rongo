@@ -22,7 +22,19 @@ That locks out MongoDB 4.2 and 4.2-compatible managed services such as
 **Open Telekom Cloud DDS**. The Rust driver did the same from 3.9. Rongo ships a
 patched copy of driver **3.11.0** in `vendor/mongodb` that accepts wire version
 8 again and restores the 4.2 handling upstream dropped (retryable writes by
-error code, no `comment` on `getMore`). See [vendor/PATCHES.md](vendor/PATCHES.md).
+error code, no `comment` on `getMore`), and supports `tlsAllowInvalidHostnames`,
+which the stock Rust driver rejects. See [vendor/PATCHES.md](vendor/PATCHES.md).
+
+### Connecting to Open Telekom Cloud DDS
+
+Download the CA certificate from the DDS console and connect by IP:
+
+```
+mongodb://rwuser:<password>@<ip>:8635/?authSource=admin&tls=true&tlsCAFile=/path/to/ca.crt&tlsAllowInvalidHostnames=true
+```
+
+The DDS certificate does not name the IP address, hence
+`tlsAllowInvalidHostnames`; the certificate is still verified against `ca.crt`.
 
 ## Features
 
