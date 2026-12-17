@@ -1,8 +1,8 @@
 name: CI
 
-# Checks every push and pull request: formatting-independent lints, the core
-# test suite against real MongoDB 4.2 (wire version 8), and a debug build of
-# the app on each release platform.
+# Checks every push and pull request: the core test suite against real
+# MongoDB 4.2 (wire version 8) and 7.0, clippy on each release platform, then
+# the downloadable apps (.dmg for macOS, .exe for Windows) via release.yml.
 
 on:
   push:
@@ -105,8 +105,8 @@ jobs:
         env:
           RONGO_TEST_URI: mongodb://127.0.0.1:27018
 
-  app:
-    name: Build ${{ matrix.name }}
+  clippy:
+    name: Clippy ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
@@ -142,5 +142,14 @@ jobs:
           key: app
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Build
-        run: cargo build --workspace
+
+  package:
+    name: Package
+    # Release builds of the apps, kept as artifacts of this run. Publishing
+    # happens only for v* tags, which run release.yml directly.
+    needs: [core, wire8, clippy]
+    uses: ./.github/workflows/release.yml
+    # release.yml's publish job declares contents: write; a caller must allow
+    # at least that or the run is rejected. It is skipped here (not a tag).
+    permissions:
+      contents: write

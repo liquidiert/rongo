@@ -1,13 +1,16 @@
 name: Release
 
-# Builds distributable apps. Push a tag like v0.2.0 to publish a GitHub
-# release; run it by hand (Actions > Release > Run workflow) to get the
-# packages as workflow artifacts without publishing anything.
+# Builds distributable apps: a universal macOS .dmg and a Windows .exe (zip).
+# - Every CI run calls this workflow, so each push to main and each pull
+#   request has the packages as downloadable artifacts.
+# - Push a tag like v0.2.0 to also publish them as a GitHub release.
+# - Or run it by hand (Actions > Release > Run workflow).
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
 
 env:
   CARGO_TERM_COLOR: always
@@ -93,6 +96,7 @@ jobs:
           name: rongo-macos
           path: Rongo-*.dmg
           if-no-files-found: error
+          retention-days: 30
 
   windows:
     name: Windows (x64)
@@ -133,6 +137,7 @@ jobs:
           name: rongo-windows
           path: Rongo-*.zip
           if-no-files-found: error
+          retention-days: 30
 
   publish:
     name: Publish release

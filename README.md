@@ -67,7 +67,10 @@ cargo run --release
 
 - **CI** (`.github/workflows/ci.yml`, every push and PR): core tests against
   real MongoDB 4.2 and 7.0, a wire-version-8 check through
-  `scripts/wire8_proxy.py`, and clippy plus a build on macOS and Windows.
+  `scripts/wire8_proxy.py`, and clippy on macOS and Windows. When those pass,
+  it builds the apps: download `rongo-macos` (universal `.dmg`) and
+  `rongo-windows` (`Rongo.exe` in a zip) from the run's Artifacts section
+  (kept 30 days).
 - **Release** (`.github/workflows/release.yml`): push a tag to publish.
   ```sh
   # bump version in Cargo.toml first
