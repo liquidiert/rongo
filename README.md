@@ -59,10 +59,22 @@ cargo run --release
 - **Linux** (works, not a release target): `libxkbcommon-dev libwayland-dev
   libxcb1-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev`.
 
-CI builds `.app` (Apple Silicon and Intel, ad-hoc signed) and Windows `.exe`
-zips on every push; pushing a `v*` tag publishes them as a GitHub release.
-The ad-hoc signed macOS app is not notarized: on first launch, right-click
-it and choose Open.
+### CI and releases
+
+- **CI** (`.github/workflows/ci.yml`, every push and PR): core tests against
+  real MongoDB 4.2 and 7.0, a wire-version-8 check through
+  `scripts/wire8_proxy.py`, and clippy plus a build on macOS and Windows.
+- **Release** (`.github/workflows/release.yml`): push a tag to publish.
+  ```sh
+  # bump version in Cargo.toml first
+  git tag v0.1.0 && git push origin v0.1.0
+  ```
+  It builds a universal macOS `.dmg` (Apple Silicon + Intel) and a Windows x64
+  zip, and attaches them with SHA-256 checksums to a GitHub release. Run it by
+  hand from the Actions tab to get the packages without publishing.
+
+The macOS app is ad-hoc signed, not notarized: on first launch, right-click it
+and choose Open. Windows SmartScreen may warn about an unknown publisher.
 
 ## Layout
 

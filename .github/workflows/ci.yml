@@ -1,105 +1,98 @@
 name: CI
 
+# Checks every push and pull request: formatting-independent lints, the core
+# test suite against real MongoDB 4.2 (wire version 8), and a debug build of
+# the app on each release platform.
+
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  test-core:
-    name: Core tests
+  core:
+    name: Core tests (MongoDB ${{ matrix.mongo }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 4.2 is the reason Rongo exists (wire version 8, e.g. OTC DDS);
+        # 7.0 checks nothing regressed on current servers.
+        mongo: ["4.2", "7.0"]
     services:
-      # Real MongoDB 4.2 (wire version 8), the oldest server Rongo supports.
       mongo:
-        image: mongo:4.2
+        image: mongo:${{ matrix.mongo }}
         ports: ["27017:27017"]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p rongo-core
-      - name: Live test against MongoDB 4.2
+        with:
+          key: core
+      - name: Unit tests
+        run: cargo test -p rongo-core
+      - name: Live round trip
         run: cargo test -p rongo-core -- --ignored
         env:
           RONGO_TEST_URI: mongodb://localhost:27017
 
-  build:
+  wire8:
+    name: Wire version 8 via proxy
+    # Pins the driver patch: a current server made to report wire version 8,
+    # exactly like Open Telekom Cloud DDS.
+    runs-on: ubuntu-latest
+    services:
+      mongo:
+        image: mongo:7.0
+        ports: ["27017:27017"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: core
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pymongo
+      - name: Start proxy
+        run: |
+          python scripts/wire8_proxy.py 27018 27017 &
+          sleep 2
+      - name: Live round trip through the proxy
+        run: cargo test -p rongo-core -- --ignored
+        env:
+          RONGO_TEST_URI: mongodb://127.0.0.1:27018
+
+  app:
     name: Build ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (Apple Silicon)
+          - name: macOS
             os: macos-latest
-            target: aarch64-apple-darwin
-          - name: macOS (Intel)
-            os: macos-latest
-            target: x86_64-apple-darwin
           - name: Windows
             os: windows-latest
-            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: app
       - name: Clippy
-        if: matrix.target != 'x86_64-apple-darwin'
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Build release
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Package (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          APP=Rongo.app
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp target/${{ matrix.target }}/release/rongo "$APP/Contents/MacOS/rongo"
-          cat > "$APP/Contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>Rongo</string>
-            <key>CFBundleIdentifier</key><string>dev.liquidiert.rongo</string>
-            <key>CFBundleExecutable</key><string>rongo</string>
-            <key>CFBundleVersion</key><string>0.1.0</string>
-            <key>CFBundleShortVersionString</key><string>0.1.0</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>NSHighResolutionCapable</key><true/>
-            <key>LSMinimumSystemVersion</key><string>11.0</string>
-          </dict></plist>
-          PLIST
-          codesign --force --deep --sign - "$APP"
-          ditto -c -k --keepParent "$APP" rongo-${{ matrix.target }}.zip
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Compress-Archive -Path target/${{ matrix.target }}/release/rongo.exe -DestinationPath rongo-${{ matrix.target }}.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rongo-${{ matrix.target }}
-          path: rongo-${{ matrix.target }}.zip
-
-  release:
-    name: Release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-core, build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: rongo-*.zip
+      - name: Build
+        run: cargo build --workspace
