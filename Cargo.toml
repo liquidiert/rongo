@@ -31,3 +31,9 @@ strip = true
 # Lets a person or agent drive the debug app over stdin and take screenshots
 # (GPUI_KIT_DRIVER=stdin). Has no effect in release builds.
 driver = ["gpui-kit/driver"]
+
+# Headless screenshots: needs the driver feature (and an offscreen renderer,
+# which GPUI has on macOS and Linux only).
+[[example]]
+name = "shots"
+required-features = ["driver"]
