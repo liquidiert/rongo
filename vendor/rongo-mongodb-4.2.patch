@@ -1,0 +1,221 @@
+diff -ru a/src/client/executor.rs src/client/executor.rs
+--- a/src/client/executor.rs	2026-12-17 10:25:11.327377038 +0100
++++ b/src/client/executor.rs	2026-12-17 10:25:11.579278295 +0100
+@@ -490,6 +490,7 @@
+                     error.add_labels_and_update_pin(
+                         Retryability::None,
+                         context.session.as_ref_mut_option(),
++                        (None, None),
+                     );
+                     return Err(error);
+                 }
+@@ -504,6 +505,7 @@
+                         error.add_labels_and_update_pin(
+                             op.retryability(self.options()),
+                             context.session.as_ref_mut_option(),
++                            (None, None),
+                         );
+                         retry = Some(Retry::for_connection_establishment_failure(
+                             retry,
+@@ -630,6 +632,11 @@
+                 effective_criteria.clone(),
+             )?;
+ 
++            // rongo patch: captured for 4.2 retryable write labels.
++            let server_info = connection
++                .stream_description()
++                .map(|sd| (sd.max_wire_version, Some(sd.initial_server_type)))
++                .unwrap_or((None, None));
+             let connection_info = connection.info();
+             let service_id = connection.service_id();
+             let request_id = next_request_id();
+@@ -730,6 +737,7 @@
+                     err.add_labels_and_update_pin(
+                         retryability,
+                         context.session.as_ref_mut_option(),
++                        server_info,
+                     );
+                     op.handle_error(err)
+                 }
+@@ -782,6 +790,7 @@
+                             err.add_labels_and_update_pin(
+                                 retryability,
+                                 context.session.as_ref_mut_option(),
++                                server_info,
+                             );
+                             Err(err)
+                         }
+@@ -1187,7 +1196,10 @@
+         &mut self,
+         retryability: Retryability,
+         session: Option<&mut ClientSession>,
++        // rongo patch: the server's wire version and type, for 4.2 retryable write codes.
++        server: (Option<i32>, Option<crate::sdam::ServerType>),
+     ) {
++        let (max_wire_version, server_type) = server;
+         let transaction_state = session.as_ref().map_or(&TransactionState::None, |session| {
+             &session.transaction.state
+         });
+@@ -1199,7 +1211,7 @@
+                 }
+             }
+             TransactionState::Committed { .. } => {
+-                if self.should_add_retryable_write_label() {
++                if self.should_add_retryable_write_label(max_wire_version, server_type) {
+                     self.add_label(RETRYABLE_WRITE_ERROR);
+                 }
+                 if self.should_add_unknown_transaction_commit_result_label() {
+@@ -1207,12 +1219,12 @@
+                 }
+             }
+             TransactionState::Aborted => {
+-                if self.should_add_retryable_write_label() {
++                if self.should_add_retryable_write_label(max_wire_version, server_type) {
+                     self.add_label(RETRYABLE_WRITE_ERROR);
+                 }
+             }
+             TransactionState::None => {
+-                if retryability == Retryability::Write && self.should_add_retryable_write_label() {
++                if retryability == Retryability::Write && self.should_add_retryable_write_label(max_wire_version, server_type) {
+                     self.add_label(RETRYABLE_WRITE_ERROR);
+                 }
+             }
+diff -ru a/src/error.rs src/error.rs
+--- a/src/error.rs	2026-12-17 10:25:11.328487313 +0100
++++ b/src/error.rs	2026-12-17 10:25:11.578976111 +0100
+@@ -38,6 +38,12 @@
+ pub(crate) const RETRYABLE_READ_CODES: [i32; 13] = [
+     11600, 11602, 10107, 13435, 13436, 189, 91, 7, 6, 89, 9001, 134, 262,
+ ];
++/// Codes that make a write operation retryable on servers that do not add the
++/// RetryableWriteError label themselves (wire version <= 8, MongoDB 4.2).
++/// rongo patch: restored from driver 3.8.
++const RETRYABLE_WRITE_CODES: [i32; 12] = [
++    11600, 11602, 10107, 13435, 13436, 189, 91, 7, 6, 89, 9001, 262,
++];
+ const UNKNOWN_TRANSACTION_COMMIT_RESULT_LABEL_CODES: [i32; 3] = [50, 64, 91];
+ const REAUTHENTICATION_REQUIRED_CODE: i32 = 391;
+ /// Code 43 is CursorNotFound, which is always resumable regardless of wire version.
+@@ -231,9 +237,43 @@
+         self.contains_label(RETRYABLE_WRITE_ERROR)
+     }
+ 
+-    /// Whether a "RetryableWriteError" label should be added to this error.
+-    pub(crate) fn should_add_retryable_write_label(&self) -> bool {
+-        self.is_network_error()
++    fn is_write_concern_error(&self) -> bool {
++        match *self.kind {
++            ErrorKind::Write(WriteFailure::WriteConcernError(_)) => true,
++            ErrorKind::InsertMany(ref insert_many_error)
++                if insert_many_error.write_concern_error.is_some() =>
++            {
++                true
++            }
++            _ => false,
++        }
++    }
++
++    /// Whether a "RetryableWriteError" label should be added to this error. On 4.4+ servers
++    /// (or when the version is unknown) only network errors get the label; 4.2 servers do not
++    /// label errors themselves, so the retryable write codes are checked as well.
++    ///
++    /// rongo patch: restored from driver 3.8 for MongoDB 4.2 support.
++    pub(crate) fn should_add_retryable_write_label(
++        &self,
++        max_wire_version: Option<i32>,
++        server_type: Option<crate::sdam::ServerType>,
++    ) -> bool {
++        const SERVER_4_2_0_WIRE_VERSION: i32 = 8;
++
++        if max_wire_version.map(|mwv| mwv > SERVER_4_2_0_WIRE_VERSION).unwrap_or(true) {
++            return self.is_network_error();
++        }
++        if self.is_network_error() {
++            return true;
++        }
++        if server_type == Some(crate::sdam::ServerType::Mongos) && self.is_write_concern_error() {
++            return false;
++        }
++        match &self.sdam_code() {
++            Some(code) => RETRYABLE_WRITE_CODES.contains(code),
++            None => false,
++        }
+     }
+ 
+     pub(crate) fn should_add_unknown_transaction_commit_result_label(&self) -> bool {
+diff -ru a/src/operation/aggregate.rs src/operation/aggregate.rs
+--- a/src/operation/aggregate.rs	2026-12-17 10:25:11.328806906 +0100
++++ b/src/operation/aggregate.rs	2026-12-17 10:25:11.579682792 +0100
+@@ -95,7 +95,16 @@
+                 .clone(),
+             self.options.as_ref().and_then(|opts| opts.batch_size),
+             self.options.as_ref().and_then(|opts| opts.max_await_time),
+-            self.options.as_ref().and_then(|opts| opts.comment.clone()),
++            // rongo patch: getMore only accepts a comment on 4.4+ (wire version 9).
++            self.options
++                .as_ref()
++                .and_then(|opts| opts.comment.clone())
++                .filter(|_| {
++                    context
++                        .connection
++                        .stream_description()
++                        .is_ok_and(|sd| sd.max_wire_version.unwrap_or(0) >= 9)
++                }),
+         )
+     }
+ 
+diff -ru a/src/operation/find.rs src/operation/find.rs
+--- a/src/operation/find.rs	2026-12-17 10:25:11.328985134 +0100
++++ b/src/operation/find.rs	2026-12-17 10:25:11.579578480 +0100
+@@ -102,7 +102,16 @@
+                 .clone(),
+             self.options.as_ref().and_then(|opts| opts.batch_size),
+             self.options.as_ref().and_then(|opts| opts.max_await_time),
+-            self.options.as_ref().and_then(|opts| opts.comment.clone()),
++            // rongo patch: getMore only accepts a comment on 4.4+ (wire version 9).
++            self.options
++                .as_ref()
++                .and_then(|opts| opts.comment.clone())
++                .filter(|_| {
++                    context
++                        .connection
++                        .stream_description()
++                        .is_ok_and(|sd| sd.max_wire_version.unwrap_or(0) >= 9)
++                }),
+         )
+     }
+ 
+diff -ru a/src/operation/run_cursor_command.rs src/operation/run_cursor_command.rs
+--- a/src/operation/run_cursor_command.rs	2026-12-17 10:25:11.329110380 +0100
++++ b/src/operation/run_cursor_command.rs	2026-12-17 10:25:11.579798662 +0100
+@@ -61,7 +61,16 @@
+                     .clone(),
+                 self.options.as_ref().and_then(|opts| opts.batch_size),
+                 self.options.as_ref().and_then(|opts| opts.max_time),
+-                self.options.as_ref().and_then(|opts| opts.comment.clone()),
++                // rongo patch: getMore only accepts a comment on 4.4+ (wire version 9).
++                self.options
++                    .as_ref()
++                    .and_then(|opts| opts.comment.clone())
++                    .filter(|_| {
++                        context
++                            .connection
++                            .stream_description()
++                            .is_ok_and(|sd| sd.max_wire_version.unwrap_or(0) >= 9)
++                    }),
+             )
+         }
+         .boxed()
+diff -ru a/src/sdam/description/server.rs src/sdam/description/server.rs
+--- a/src/sdam/description/server.rs	2026-12-17 10:25:11.329412201 +0100
++++ b/src/sdam/description/server.rs	2026-12-17 10:25:11.577963819 +0100
+@@ -14,7 +14,8 @@
+ };
+ 
+ const DRIVER_MIN_DB_VERSION: &str = "4.4";
+-const DRIVER_MIN_WIRE_VERSION: i32 = 9;
++// rongo patch: accept MongoDB 4.2 (wire version 8) again; upstream 3.9+ requires 9.
++const DRIVER_MIN_WIRE_VERSION: i32 = 8;
+ const DRIVER_MAX_WIRE_VERSION: i32 = 29;
+ 
+ /// Enum representing the possible types of servers that the driver can connect to.

@@ -17,9 +17,10 @@ wire version 9 (MongoDB 4.4):
 > Server reports maximum wire version 8, but this version of the Node.js Driver requires at least 9 (MongoDB 4.4)
 
 That locks out MongoDB 4.2 and 4.2-compatible managed services such as
-**Open Telekom Cloud DDS**. Rongo uses the Rust driver **3.8.x**, the last
-release that accepts wire version 8, and is pinned there on purpose
-(`core/Cargo.toml`). It connects to 4.2 and everything newer, with no patching.
+**Open Telekom Cloud DDS**. The Rust driver did the same from 3.9. Rongo ships a
+patched copy of driver **3.11.0** in `vendor/mongodb` that accepts wire version
+8 again and restores the 4.2 handling upstream dropped (retryable writes by
+error code, no `comment` on `getMore`). See [vendor/PATCHES.md](vendor/PATCHES.md).
 
 ## Features
 
@@ -66,6 +67,8 @@ it and choose Open.
 ## Layout
 
 ```
+vendor/    MongoDB Rust driver 3.11.0, patched for MongoDB 4.2 (see vendor/PATCHES.md)
+scripts/   wire8_proxy.py: make any server look like 4.2 for testing
 core/      rongo-core: driver access, shell syntax parser/printer, schema analysis, saved connections
 src/       the GPUI app: connect screen, workspace, Documents / Aggregations / Schema / Indexes
 examples/  shots.rs: render the real UI headlessly and drive it, for screenshots and UI checks
@@ -79,7 +82,9 @@ RONGO_TEST_URI=mongodb://localhost:27017 \
   cargo test -p rongo-core -- --ignored       # live round trip against a server
 ```
 
-CI runs the live test against a real `mongo:4.2` container.
+CI runs the live test against a real `mongo:4.2` container. To check wire
+version 8 handling against any newer server, put `scripts/wire8_proxy.py` in
+front of it: it rewrites `maxWireVersion` to 8 in handshake replies.
 
 To check the UI without a display (Linux with Mesa lavapipe, or macOS):
 

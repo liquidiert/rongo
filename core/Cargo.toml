@@ -11,9 +11,10 @@ base64 = "0.22"
 bson = "2.15"
 dirs = "7.0.0"
 futures = "0.3.34"
-# 3.8.x is the last driver release that accepts wire version 8 (MongoDB 4.2),
-# e.g. Open Telekom Cloud DDS. 3.9+ requires 4.4. Do not bump.
-mongodb = "~3.8"
+# Resolved to the patched copy in vendor/mongodb (see the workspace's
+# [patch.crates-io]), which accepts wire version 8 (MongoDB 4.2, e.g. Open
+# Telekom Cloud DDS). Upstream 3.9+ requires 4.4.
+mongodb = "=3.11.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }

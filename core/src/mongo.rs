@@ -4,10 +4,10 @@
 //! work is therefore spawned on one shared Tokio runtime and the UI awaits the
 //! returned handle, which works from any executor.
 //!
-//! The driver is pinned to 3.8.x on purpose: it is the last release that still
-//! accepts servers reporting wire version 8 (MongoDB 4.2), which includes
-//! Open Telekom Cloud DDS and other 4.2-compatible forks. Newer drivers, like
-//! the one inside MongoDB Compass, refuse to connect to those.
+//! The driver is a patched 3.11.0 (`vendor/mongodb`) that accepts servers
+//! reporting wire version 8 (MongoDB 4.2), which includes Open Telekom Cloud
+//! DDS and other 4.2-compatible forks. Upstream 3.9+, like the Node driver in
+//! MongoDB Compass, refuses to connect to those.
 
 use anyhow::{Context as _, Result, anyhow};
 use bson::{Bson, Document, doc};

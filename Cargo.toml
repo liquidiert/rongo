@@ -8,6 +8,13 @@ default-run = "rongo"
 
 [workspace]
 members = ["core"]
+exclude = ["vendor"]
+
+# MongoDB 4.2 support: upstream driver 3.9+ refuses wire version 8. vendor/mongodb
+# is driver 3.11.0 with that limit lowered and the 4.2 handling it dropped put
+# back. See vendor/PATCHES.md.
+[patch.crates-io]
+mongodb = { path = "vendor/mongodb" }
 
 [dependencies]
 anyhow = "1.0.105"
