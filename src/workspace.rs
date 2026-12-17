@@ -307,6 +307,7 @@ impl Workspace {
                             .loading(self.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
+                    .child(crate::appearance::toggle_button("appearance", cx))
                     .child(
                         Button::new("disconnect")
                             .ghost()

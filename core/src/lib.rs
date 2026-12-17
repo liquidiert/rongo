@@ -3,4 +3,5 @@
 pub mod connections;
 pub mod mongo;
 pub mod schema;
+pub mod settings;
 pub mod shell;

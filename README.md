@@ -9,6 +9,8 @@ A fast, native MongoDB GUI in the spirit of MongoDB Compass, built with Rust and
 | --- | --- |
 | ![Aggregations](docs/aggregations.png) | ![Schema](docs/schema.png) |
 
+![Dark mode](docs/documents-dark.png)
+
 ## Why
 
 Compass 1.49.2 and later ship Node.js driver 7, which refuses servers below
@@ -24,6 +26,8 @@ error code, no `comment` on `getMore`). See [vendor/PATCHES.md](vendor/PATCHES.m
 
 ## Features
 
+- **Light and dark mode**: follows the system by default; the sun/moon button
+  (sidebar header) switches between system, light and dark, and remembers it.
 - **Connections**: connection string form, saved connections (passwords are
   stripped before saving unless you opt in), double-click to reconnect.
 - **Browse**: database / collection tree with search, sizes, views and

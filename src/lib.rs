@@ -3,6 +3,7 @@
 //! The binary in `main.rs` only opens a window with [`RongoApp`].
 
 pub mod aggregation;
+pub mod appearance;
 pub mod collection;
 pub mod connect;
 pub mod documents;
@@ -29,6 +30,14 @@ pub struct RongoApp {
 
 impl RongoApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        appearance::init(window, cx);
+        // Follow the OS switching between light and dark while the app runs.
+        cx.observe_window_appearance(window, |_, window, cx| {
+            if appearance::current(cx) == rongo_core::settings::Appearance::System {
+                appearance::apply(window, cx);
+            }
+        })
+        .detach();
         let (screen, sub) = Self::connect_screen(window, cx);
         Self { screen, _subscription: sub }
     }

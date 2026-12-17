@@ -131,7 +131,8 @@ impl ConnectView {
                     .px_4()
                     .h(px(44.))
                     .items_center()
-                    .child(ui::label("SAVED CONNECTIONS", cx)),
+                    .child(div().flex_1().child(ui::label("SAVED CONNECTIONS", cx)))
+                    .child(crate::appearance::toggle_button("appearance", cx)),
             )
             .child(
                 v_flex()
