@@ -18,7 +18,23 @@ jobs:
     name: macOS (universal)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch ("couldn't find remote ref <64 hex>"), so check out with git.
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" fetch -q --depth 1 --no-tags origin "${{ github.ref }}"
+          git checkout -q --detach FETCH_HEAD
+          if [ "$(git rev-parse HEAD)" != "${{ github.sha }}" ]; then
+            echo "::warning::${{ github.ref }} moved on since this run started"
+          fi
+          git log -1 --oneline
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -82,7 +98,23 @@ jobs:
     name: Windows (x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # The repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch ("couldn't find remote ref <64 hex>"), so check out with git.
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$auth" fetch -q --depth 1 --no-tags origin "${{ github.ref }}"
+          git checkout -q --detach FETCH_HEAD
+          if [ "$(git rev-parse HEAD)" != "${{ github.sha }}" ]; then
+            echo "::warning::${{ github.ref }} moved on since this run started"
+          fi
+          git log -1 --oneline
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
