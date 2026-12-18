@@ -7,6 +7,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     scroll::ScrollableElement as _,
     tab::{Tab, TabBar},
     v_flex,
@@ -182,6 +183,46 @@ impl Workspace {
             }
             cx.notify();
         }
+    }
+
+    /// Keep only the tabs for which `keep(index)` is true.
+    fn retain_tabs(&mut self, keep: impl Fn(usize) -> bool, cx: &mut Context<Self>) {
+        let (kept, active) = retain_indices(self.tabs.len(), self.active, keep);
+        let old = std::mem::take(&mut self.tabs);
+        self.tabs = old.into_iter().enumerate().filter(|(ix, _)| kept.contains(ix)).map(|(_, t)| t).collect();
+        self.active = active;
+        cx.notify();
+    }
+
+    fn tab_menu(
+        menu: gpui_kit::component::menu::PopupMenu,
+        this: WeakEntity<Self>,
+        ix: usize,
+        count: usize,
+        ns: String,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        let act = |f: fn(&mut Self, usize, &mut Context<Self>)| {
+            let this = this.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                this.update(cx, |w, cx| f(w, ix, cx)).ok();
+            }
+        };
+        menu.item(PopupMenuItem::new("Close").on_click(act(|w, ix, cx| w.close_tab(ix, cx))))
+            .item(
+                PopupMenuItem::new("Close others")
+                    .disabled(count <= 1)
+                    .on_click(act(|w, ix, cx| w.retain_tabs(|i| i == ix, cx))),
+            )
+            .item(
+                PopupMenuItem::new("Close tabs to the right")
+                    .disabled(ix + 1 >= count)
+                    .on_click(act(|w, ix, cx| w.retain_tabs(|i| i <= ix, cx))),
+            )
+            .item(PopupMenuItem::new("Close all").on_click(act(|w, _, cx| w.retain_tabs(|_| false, cx))))
+            .separator()
+            .item(PopupMenuItem::new("Copy namespace").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(ns.clone()));
+            }))
     }
 
     fn start_create(&mut self, db: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -579,10 +620,24 @@ impl Workspace {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
+        let count = self.tabs.len();
         let tabs = self.tabs.iter().enumerate().map(|(ix, view)| {
             let ns = view.read(cx).ns.clone();
             let close = cx.entity().downgrade();
-            Tab::new().label(ns.to_string()).suffix(
+            let menu_target = cx.entity().downgrade();
+            let ns_text = ns.to_string();
+            // The menu sits on the tab's label: Tab itself cannot take one inside a
+            // TabBar. A left click there still reaches the tab and selects it.
+            Tab::new()
+                .child(
+                    div()
+                        .id(("tab-label", ix))
+                        .child(ns_text.clone())
+                        .context_menu(move |menu, _, _| {
+                            Self::tab_menu(menu, menu_target.clone(), ix, count, ns_text.clone())
+                        }),
+                )
+                .suffix(
                 Button::new(("close-tab", ix)).ghost().xsmall().icon(IconName::Close).on_click(move |_, _, app| {
                     close.update(app, |w, cx| w.close_tab(ix, cx)).ok();
                 }),
@@ -622,5 +677,41 @@ impl Render for Workspace {
             .size_full()
             .child(self.render_sidebar(cx))
             .child(div().flex_1().min_w_0().h_full().child(content))
+    }
+}
+
+/// Which of `len` tabs survive `keep`, and the new active index: the active
+/// tab if it stays, otherwise the closest kept tab before it (or the first).
+fn retain_indices(len: usize, active: usize, keep: impl Fn(usize) -> bool) -> (Vec<usize>, usize) {
+    let kept: Vec<usize> = (0..len).filter(|ix| keep(*ix)).collect();
+    let new_active = match kept.iter().position(|ix| *ix == active) {
+        Some(pos) => pos,
+        None => kept.iter().filter(|ix| **ix < active).count().saturating_sub(1),
+    };
+    (kept, new_active)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retain_indices;
+
+    #[test]
+    fn close_others_keeps_only_the_clicked_tab() {
+        assert_eq!(retain_indices(4, 3, |i| i == 1), (vec![1], 0));
+    }
+
+    #[test]
+    fn close_right_keeps_active_when_left_of_cut() {
+        assert_eq!(retain_indices(5, 1, |i| i <= 2), (vec![0, 1, 2], 1));
+    }
+
+    #[test]
+    fn close_right_moves_active_to_last_kept() {
+        assert_eq!(retain_indices(5, 4, |i| i <= 2), (vec![0, 1, 2], 2));
+    }
+
+    #[test]
+    fn close_all_leaves_nothing() {
+        assert_eq!(retain_indices(3, 2, |_| false), (vec![], 0));
     }
 }

@@ -6587,6 +6587,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bson",
+ "dirs 7.0.0",
  "gpui-kit",
  "rongo-core",
  "winresource",

@@ -47,6 +47,13 @@ The DDS certificate does not name the IP address, hence
 - **Documents**: filter / project / sort in shell syntax
   (`{ age: { $gt: 30 }, _id: ObjectId("…") }`), paging, insert one or many,
   edit in place, clone, copy, delete with confirmation.
+- **Bulk actions**: export everything the current filter matches (with its
+  projection and sort) to JSON, canonical JSON (exact BSON types) or CSV
+  (nested fields as dotted columns), streamed so large collections are fine;
+  delete everything the filter matches after a confirmation that shows the
+  count (an empty filter also asks for the collection name).
+- **Tabs**: right-click a collection tab to close it, the others, those to
+  its right or all, or to copy its namespace.
 - **Aggregations**: stage builder with per-stage previews, enable / reorder /
   remove stages, quick-add templates, a text mode for the whole pipeline,
   copy pipeline, run (capped at 1000 results; `$out` / `$merge` are never

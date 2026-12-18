@@ -19,6 +19,7 @@ mongodb = { path = "vendor/mongodb" }
 [dependencies]
 anyhow = "1.0.105"
 bson = "2.15"
+dirs = "7"
 gpui-kit = "1"
 rongo-core = { path = "core" }
 

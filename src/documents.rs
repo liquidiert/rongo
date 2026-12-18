@@ -11,7 +11,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use rongo_core::export::Format;
 use rongo_core::mongo::{self, FindQuery, Mongo, Namespace};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use rongo_core::shell::{self, Printed};
 
 const PAGE_SIZES: [i64; 4] = [10, 20, 50, 100];
@@ -21,6 +26,20 @@ struct DocItem {
     doc: bson::Document,
     printed: Printed,
     expanded: bool,
+}
+
+/// A bulk operation on everything the current filter matches.
+enum Bulk {
+    Exporting { path: std::path::PathBuf, progress: Arc<AtomicU64> },
+    ConfirmDelete {
+        filter: bson::Document,
+        /// `None` while counting.
+        count: Option<u64>,
+        /// Present when the filter is empty: type the collection name to confirm.
+        confirm: Option<Entity<InputState>>,
+        deleting: bool,
+        error: Option<String>,
+    },
 }
 
 enum RowMode {
@@ -45,6 +64,7 @@ pub struct DocumentsView {
     /// Row being edited or confirmed for deletion, by index into `items`.
     row: Option<(usize, RowMode)>,
     insert: Option<(Entity<EditorState>, Option<String>)>,
+    bulk: Option<Bulk>,
     /// Ties query results to the request that produced them.
     request: u64,
     _subscriptions: Vec<Subscription>,
@@ -84,6 +104,7 @@ impl DocumentsView {
             notice: None,
             row: None,
             insert: None,
+            bulk: None,
             request: 0,
             _subscriptions: subs,
         };
@@ -314,6 +335,243 @@ impl DocumentsView {
         cx.notify();
     }
 
+    fn start_export(&mut self, format: Format, cx: &mut Context<Self>) {
+        if matches!(self.bulk, Some(Bulk::Exporting { .. })) {
+            return;
+        }
+        let query = match self.query(cx) {
+            Ok(q) => q,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
+        let name = format!("{}.{}", self.ns.coll, format.extension());
+        let chosen = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn(async move |this, cx| {
+            let path = match chosen.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return, // cancelled
+                Ok(Err(e)) => {
+                    this.update(cx, |this, cx| {
+                        this.error = Some(format!("Could not open the save dialog: {e:#}"));
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let progress = Arc::new(AtomicU64::new(0));
+            let Ok((mongo, ns)) = this.update(cx, |this, cx| {
+                this.bulk = Some(Bulk::Exporting { path: path.clone(), progress: progress.clone() });
+                this.error = None;
+                this.notice = None;
+                cx.notify();
+                (this.mongo.clone(), this.ns.clone())
+            }) else {
+                return;
+            };
+            let task = mongo::spawn({
+                let (path, progress) = (path.clone(), progress.clone());
+                async move { mongo.export(&ns, query, format, path, progress).await }
+            });
+            // Redraw the counter while the export runs.
+            let ticker = this.clone();
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    let running = ticker
+                        .update(cx, |this, cx| {
+                            cx.notify();
+                            matches!(this.bulk, Some(Bulk::Exporting { .. }))
+                        })
+                        .unwrap_or(false);
+                    if !running {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.bulk = None;
+                match result {
+                    Ok(n) => {
+                        this.notice = Some(format!(
+                            "Exported {n} document{} to {}",
+                            if n == 1 { "" } else { "s" },
+                            path.display()
+                        ))
+                    }
+                    Err(e) => this.error = Some(format!("Export failed: {e:#}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn start_delete_matching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filter = match shell::parse_document(&self.filter.read(cx).value()) {
+            Ok(f) => f,
+            Err(e) => {
+                self.error = Some(format!("Filter: {e}"));
+                cx.notify();
+                return;
+            }
+        };
+        // Empty filter = everything: ask for the collection name, with a
+        // placeholder that cannot be mistaken for an answer.
+        let confirm = filter
+            .is_empty()
+            .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("collection name")));
+        self.bulk = Some(Bulk::ConfirmDelete { filter: filter.clone(), count: None, confirm, deleting: false, error: None });
+        self.error = None;
+        self.notice = None;
+        let (mongo, ns) = (self.mongo.clone(), self.ns.clone());
+        let task = mongo::spawn(async move { mongo.count(&ns, filter).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if let Some(Bulk::ConfirmDelete { count, error, .. }) = &mut this.bulk {
+                    match result {
+                        Ok(n) => *count = Some(n),
+                        Err(e) => *error = Some(format!("Counting failed: {e:#}")),
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_matching(&mut self, cx: &mut Context<Self>) {
+        let ns_coll = self.ns.coll.clone();
+        let Some(Bulk::ConfirmDelete { filter, count: Some(_), confirm, deleting, error }) = &mut self.bulk else {
+            return;
+        };
+        if let Some(input) = confirm
+            && input.read(cx).value().trim() != ns_coll
+        {
+            *error = Some(format!("Type {ns_coll} to confirm deleting every document."));
+            cx.notify();
+            return;
+        }
+        *deleting = true;
+        *error = None;
+        let filter = filter.clone();
+        let (mongo, ns) = (self.mongo.clone(), self.ns.clone());
+        let task = mongo::spawn(async move { mongo.delete_many(&ns, filter).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(n) => {
+                        this.bulk = None;
+                        this.notice = Some(format!("Deleted {n} document{}.", if n == 1 { "" } else { "s" }));
+                        this.page = 0;
+                        this.run(cx);
+                    }
+                    Err(e) => {
+                        if let Some(Bulk::ConfirmDelete { deleting, error, .. }) = &mut this.bulk {
+                            *deleting = false;
+                            *error = Some(format!("{e:#}"));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_bulk(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        match self.bulk.as_ref()? {
+            Bulk::Exporting { path, progress } => Some(
+                h_flex()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .text_sm()
+                    .child(IconName::LoaderCircle)
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "Exporting to {} … {} documents",
+                        path.display(),
+                        progress.load(Ordering::Relaxed)
+                    )))
+                    .into_any_element(),
+            ),
+            Bulk::ConfirmDelete { filter, count, confirm, deleting, error } => {
+                let everything = filter.is_empty();
+                let message = match count {
+                    None => "Counting matching documents…".to_string(),
+                    Some(0) => "No documents match this filter.".to_string(),
+                    Some(n) if everything => format!("This deletes ALL {n} documents in {}. It cannot be undone.", self.ns),
+                    Some(n) => format!(
+                        "Delete {n} document{} in {} matching {}? This cannot be undone.",
+                        if *n == 1 { "" } else { "s" },
+                        self.ns,
+                        shell::to_shell_string_inline(&bson::Bson::Document(filter.clone()))
+                    ),
+                };
+                let can_delete = matches!(count, Some(n) if *n > 0) && !deleting;
+                Some(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(theme.radius)
+                        .border_1()
+                        .border_color(theme.danger)
+                        .bg(theme.danger.opacity(0.08))
+                        .child(div().text_sm().text_color(theme.danger).whitespace_normal().child(message))
+                        .when_some(confirm.as_ref().filter(|_| can_delete), |d, input| {
+                            d.child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(ui::muted(format!("Type {} to confirm:", self.ns.coll), cx))
+                                    .child(div().w(px(220.)).child(Input::new(input).small())),
+                            )
+                        })
+                        .when_some(error.as_ref(), |d, e| d.child(ui::error_banner(e, cx)))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .justify_end()
+                                .child(Button::new("cancel-bulk-delete").ghost().small().label("Cancel").on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.bulk = None;
+                                        cx.notify();
+                                    },
+                                )))
+                                .child(
+                                    Button::new("confirm-bulk-delete")
+                                        .danger()
+                                        .small()
+                                        .label(match count {
+                                            Some(n) if *n > 0 => format!("Delete {n}"),
+                                            _ => "Delete".to_string(),
+                                        })
+                                        .loading(*deleting)
+                                        .disabled(!can_delete)
+                                        .on_click(cx.listener(|this, _, _, cx| this.delete_matching(cx))),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+
     fn copy(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let Some(item) = self.items.get(ix) {
             cx.write_to_clipboard(ClipboardItem::new_string(item.printed.text.clone()));
@@ -385,6 +643,36 @@ impl DocumentsView {
                     .icon(IconName::Plus)
                     .label("Insert document")
                     .on_click(cx.listener(|this, _, window, cx| this.start_insert(None, window, cx))),
+            )
+            .child({
+                let this = cx.entity().downgrade();
+                Button::new("export")
+                    .outline()
+                    .small()
+                    .icon(IconName::ArrowDown)
+                    .label("Export")
+                    .tooltip("Export every document matching the filter, projection and sort")
+                    .disabled(matches!(self.bulk, Some(Bulk::Exporting { .. })))
+                    .dropdown_menu(move |menu, _, _| {
+                        let item = |label: &'static str, format: Format| {
+                            let this = this.clone();
+                            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                this.update(cx, |v, cx| v.start_export(format, cx)).ok();
+                            })
+                        };
+                        menu.item(item("JSON", Format::Json))
+                            .item(item("JSON (canonical, exact types)", Format::JsonCanonical))
+                            .item(item("CSV", Format::Csv))
+                    })
+            })
+            .child(
+                Button::new("delete-matching")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Delete)
+                    .label("Delete matching")
+                    .tooltip("Delete every document matching the filter")
+                    .on_click(cx.listener(|this, _, window, cx| this.start_delete_matching(window, cx))),
             )
             .child(div().flex_1())
             .child(ui::muted(of, cx))
@@ -594,7 +882,8 @@ impl Render for DocumentsView {
                     .border_color(cx.theme().border)
                     .child(self.render_query_bar(cx))
                     .when_some(self.error.clone(), |d, e| d.child(ui::error_banner(&e, cx)))
-                    .child(self.render_toolbar(cx)),
+                    .child(self.render_toolbar(cx))
+                    .children(self.render_bulk(cx)),
             )
             .child(
                 v_flex()

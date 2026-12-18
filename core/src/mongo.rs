@@ -307,6 +307,90 @@ impl Mongo {
         Ok(())
     }
 
+    /// Number of documents matching `filter`.
+    pub async fn count(&self, ns: &Namespace, filter: Document) -> Result<u64> {
+        let coll = self.coll(ns);
+        Ok(if filter.is_empty() {
+            coll.count_documents(doc! {}).await?
+        } else {
+            coll.count_documents(filter).max_time(Duration::from_secs(60)).await?
+        })
+    }
+
+    /// Delete every document matching `filter`; returns how many were deleted.
+    pub async fn delete_many(&self, ns: &Namespace, filter: Document) -> Result<u64> {
+        Ok(self.coll(ns).delete_many(filter).await?.deleted_count)
+    }
+
+    /// Write every document matching the query (filter, projection and sort;
+    /// skip and limit are ignored) to `path`. `progress` counts written
+    /// documents as they go. Returns the number written.
+    pub async fn export(
+        &self,
+        ns: &Namespace,
+        query: FindQuery,
+        format: crate::export::Format,
+        path: std::path::PathBuf,
+        progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> Result<u64> {
+        use crate::export::{CsvColumns, CsvWriter, Format, JsonWriter};
+        use futures::StreamExt as _;
+        use std::sync::atomic::Ordering;
+
+        let open_cursor = || async {
+            let options = FindOptions::builder()
+                .projection(query.projection.clone().filter(|p| !p.is_empty()))
+                .sort(query.sort.clone().filter(|s| !s.is_empty()))
+                .batch_size(1000)
+                .build();
+            self.coll(ns).find(query.filter.clone()).with_options(options).await
+        };
+        // Write next to the target and rename at the end, so a failed export
+        // never leaves a truncated file under the chosen name.
+        let tmp = path.with_extension(format!("{}.part", format.extension()));
+        let file = std::io::BufWriter::new(std::fs::File::create(&tmp).with_context(|| format!("cannot write {}", tmp.display()))?);
+        let result: Result<u64> = async {
+            match format {
+                Format::Json | Format::JsonCanonical => {
+                    let mut w = JsonWriter::new(file, format == Format::JsonCanonical)?;
+                    let mut cursor = open_cursor().await?;
+                    while let Some(doc) = cursor.next().await {
+                        w.write(doc?)?;
+                        progress.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(w.finish()?)
+                }
+                Format::Csv => {
+                    // CSV needs all columns up front: one pass for the header,
+                    // one for the rows, so memory stays flat for big exports.
+                    let mut columns = CsvColumns::default();
+                    let mut cursor = open_cursor().await?;
+                    while let Some(doc) = cursor.next().await {
+                        columns.add(&doc?);
+                    }
+                    let mut w = CsvWriter::new(file, columns.into_vec())?;
+                    let mut cursor = open_cursor().await?;
+                    while let Some(doc) = cursor.next().await {
+                        w.write(&doc?)?;
+                        progress.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(w.finish()?)
+                }
+            }
+        }
+        .await;
+        match result {
+            Ok(n) => {
+                std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))?;
+                Ok(n)
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
     pub async fn delete_one(&self, ns: &Namespace, id: Bson) -> Result<()> {
         let result = self.coll(ns).delete_one(doc! { "_id": id }).await?;
         if result.deleted_count == 0 {
@@ -537,6 +621,27 @@ mod tests {
             let idx = m.indexes(&ns).await?;
             assert!(idx.iter().any(|i| i.name == name && i.unique));
             m.drop_index(&ns, &name).await?;
+            // Export and bulk delete by filter.
+            m.insert_many(&ns, vec![doc! {"_id": 10, "bulk": true, "v": 1}, doc! {"_id": 11, "bulk": true, "v": 2}]).await?;
+            let dir = std::env::temp_dir().join(format!("rongo-export-{}", std::process::id()));
+            std::fs::create_dir_all(&dir)?;
+            let progress = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let q = FindQuery { filter: doc! {"bulk": true}, sort: Some(doc! {"_id": -1}), ..Default::default() };
+            let json = dir.join("out.json");
+            let n = m.export(&ns, q.clone(), crate::export::Format::Json, json.clone(), progress.clone()).await?;
+            assert_eq!(n, 2);
+            let parsed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&json)?)?;
+            assert_eq!(parsed[0]["_id"], 11, "sort is applied");
+            let csv = dir.join("out.csv");
+            assert_eq!(m.export(&ns, q, crate::export::Format::Csv, csv.clone(), progress.clone()).await?, 2);
+            assert!(std::fs::read_to_string(&csv)?.starts_with("_id,bulk,v\r\n11,true,2\r\n"));
+            assert_eq!(progress.load(std::sync::atomic::Ordering::Relaxed), 4);
+            assert!(!dir.join("out.json.part").exists());
+            std::fs::remove_dir_all(&dir)?;
+            assert_eq!(m.count(&ns, doc! {"bulk": true}).await?, 2);
+            assert_eq!(m.delete_many(&ns, doc! {"bulk": true}).await?, 2);
+            assert_eq!(m.count(&ns, doc! {"bulk": true}).await?, 0);
+
             m.delete_one(&ns, Bson::Int32(1)).await?;
             assert!(m.delete_one(&ns, Bson::Int32(1)).await.is_err());
             assert!(m.list_collections(&ns.db).await?.iter().any(|c| c.name == ns.coll));
